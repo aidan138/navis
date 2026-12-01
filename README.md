@@ -40,6 +40,10 @@ it (Latent Rendering, Future Decoder, occupancy head, loss) is shared:
 Each has a config in `configs/model/<name>.yaml` whose keys map 1:1 to
 `ViDARConfig`; select with `model=<name>` and override any key from the command line. In Python,
 `build_vidar(ViDARConfig.nuscenes_3future(encoder="simplebev"))` or `build_vidar(yaml_dict)`.
+`navis.models.vidar.scaling.scaling_ladders()` gives size-matched Simple-BEV and BEVFormer ladders (~4.5M-67M
+parameters, ~2x apart; only the History Encoder differs) for scaling studies.
+`notebooks/vidar_scaling_colab.ipynb` trains both on a Colab GPU and plots memory, speed and loss vs size.
+
 Models consume `navis.data.SurroundViewSequence` batches; `navis.data.synthetic_nuscenes_batch()`
 makes one with nuScenes shapes. Full-size training tests need a GPU: `uv run pytest -m slow tests/vidar`.
 

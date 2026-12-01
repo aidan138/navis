@@ -25,6 +25,7 @@ simplebev:
   image_channels: 128       # lifted feature channels (stride-8 image features)
   neck_channels: 512        # upsample-concat image head width
   num_z: 8                  # vertical voxels over pc_range z: 1 m each
+  bev_width: 64             # BEV ResNet-18 first-stage width (stages 64, 128, 256)
   temporal_fusion: true     # warp + fuse the previous BEV (ViDAR addition)
   latent_render_position: pre   # pre (after lifting) | post (after BEV ResNet) | null (off)
   latent_render:

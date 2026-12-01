@@ -29,8 +29,8 @@ from typing import Literal
 import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
-from torchvision.models import resnet18
 
+from navis.models.vidar.backbone import BasicBlock
 from navis.models.vidar.encoders.base import BEVEncoder, FrameGeometry
 from navis.models.vidar.latent_rendering import LatentRenderBlock
 from navis.models.vidar.ops.geometry import (
@@ -143,19 +143,44 @@ def warp_bev(bev: Tensor, cur_to_prev: Tensor, pc_range: PointCloudRange) -> Ten
     )
 
 
+def _basic_stage(inplanes: int, planes: int, stride: int) -> nn.Sequential:
+    """Two ResNet BasicBlocks (a ResNet-18 stage)."""
+    downsample = None
+    if stride != 1 or inplanes != planes:
+        downsample = nn.Sequential(
+            nn.Conv2d(inplanes, planes, 1, stride=stride, bias=False), nn.BatchNorm2d(planes)
+        )
+    return nn.Sequential(
+        BasicBlock(inplanes, planes, stride, downsample), BasicBlock(planes, planes)
+    )
+
+
 class BEVResNet(nn.Module):
     """Simple-BEV's BEV network: ResNet-18 stages 1-3 (from scratch) + additive skip upsampling
-    back to the input resolution, then a conv head. ``[B, C, H, W] -> [B, C, H, W]``."""
+    back to the input resolution, then a conv head. ``[B, C, H, W] -> [B, C, H, W]``.
 
-    def __init__(self, channels: int) -> None:
+    ``width`` is the first stage's channels (stages: width, 2x, 4x). 64 is torchvision's ResNet-18,
+    as in Simple-BEV; parameter names match ``torchvision.models.resnet18`` layers.
+    """
+
+    def __init__(self, channels: int, width: int = 64) -> None:
         super().__init__()
-        r = resnet18(weights=None, zero_init_residual=True)
-        self.first_conv = nn.Conv2d(channels, 64, 7, stride=2, padding=3, bias=False)
-        self.bn1, self.relu = r.bn1, r.relu
-        self.layer1, self.layer2, self.layer3 = r.layer1, r.layer2, r.layer3
-        self.up3_skip = UpsamplingAdd(256, 128)
-        self.up2_skip = UpsamplingAdd(128, 64)
-        self.up1_skip = UpsamplingAdd(64, channels)
+        self.first_conv = nn.Conv2d(channels, width, 7, stride=2, padding=3, bias=False)
+        self.bn1 = nn.BatchNorm2d(width)
+        self.relu = nn.ReLU(inplace=True)
+        self.layer1 = _basic_stage(width, width, 1)
+        self.layer2 = _basic_stage(width, 2 * width, 2)
+        self.layer3 = _basic_stage(2 * width, 4 * width, 2)
+        for stage in (self.layer1, self.layer2, self.layer3):  # torchvision ResNet init
+            for m in stage.modules():
+                if isinstance(m, nn.Conv2d):
+                    nn.init.kaiming_normal_(m.weight, mode="fan_out", nonlinearity="relu")
+            for block in stage.modules():
+                if isinstance(block, BasicBlock):
+                    nn.init.zeros_(block.bn2.weight)  # zero_init_residual=True
+        self.up3_skip = UpsamplingAdd(4 * width, 2 * width)
+        self.up2_skip = UpsamplingAdd(2 * width, width)
+        self.up1_skip = UpsamplingAdd(width, channels)
         self.feat_head = nn.Sequential(
             nn.Conv2d(channels, channels, 3, padding=1, bias=False),
             nn.InstanceNorm2d(channels),
@@ -187,6 +212,7 @@ class SimpleBEVHistoryEncoder(BEVEncoder):
     Args:
         image_channels: channels of the lifted image features (Simple-BEV: 128).
         num_z: vertical voxels over the point cloud range's z extent (Simple-BEV: 8).
+        bev_width: first-stage width of the BEV ResNet (Simple-BEV: 64).
         temporal_fusion: warp + fuse the previous BEV map (ViDAR's history recurrence).
         latent_render: optional Latent Rendering block, applied ``latent_render_position``
             ("pre": after lifting/fusion, before the BEV ResNet; "post": on the output).
@@ -202,6 +228,7 @@ class SimpleBEVHistoryEncoder(BEVEncoder):
         temporal_fusion: bool = True,
         latent_render: LatentRenderBlock | None = None,
         latent_render_position: LatentRenderPosition = "pre",
+        bev_width: int = 64,
     ) -> None:
         super().__init__()
         self.embed_dims, self.bev_hw = embed_dims, bev_hw
@@ -211,7 +238,7 @@ class SimpleBEVHistoryEncoder(BEVEncoder):
         self.temporal_fuser = _conv_in_gelu(2 * embed_dims, embed_dims) if temporal_fusion else None
         self.latent_render = latent_render
         self.latent_render_position = latent_render_position
-        self.bev_net = BEVResNet(embed_dims)
+        self.bev_net = BEVResNet(embed_dims, bev_width)
 
         grid = bev_grid_3d(bev_hw[0], bev_hw[1], num_z, num_z)[0]  # Z, H*W, 3 in [0, 1]
         self.register_buffer(

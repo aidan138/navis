@@ -98,6 +98,7 @@ def build_simplebev_encoder(cfg: ViDARConfig) -> SimpleBEVHistoryEncoder:
         temporal_fusion=sb.temporal_fusion,
         latent_render=render,
         latent_render_position=sb.latent_render_position or "pre",
+        bev_width=sb.bev_width,
     )
 
 

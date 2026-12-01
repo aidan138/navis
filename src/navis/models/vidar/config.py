@@ -79,6 +79,7 @@ class SimpleBEVConfig:
     image_channels: int = 128  # lifted feature channels C
     neck_channels: int = 512  # width of the upsample-concat image head
     num_z: int = 8  # vertical voxels over pc_range z
+    bev_width: int = 64  # BEV ResNet-18 first-stage width (stages: w, 2w, 4w)
     temporal_fusion: bool = True  # warp + fuse the previous BEV (not in Simple-BEV)
     latent_render_position: Literal["pre", "post"] | None = "pre"  # None disables it
     latent_render: LatentRenderConfig = field(default_factory=LatentRenderConfig)
