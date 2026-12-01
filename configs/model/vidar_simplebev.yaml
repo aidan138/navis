@@ -1,0 +1,78 @@
+# ViDAR with the Simple-BEV History Encoder: parameter-free bilinear lifting + BEV ResNet
+# (Harley et al., Simple-BEV) in place of BEVFormer; everything after the encoder is shared.
+# Equals ViDARConfig.nuscenes_1future(encoder="simplebev"); keys map 1:1 to
+# navis.models.vidar.config.ViDARConfig. Omitted keys keep their defaults; unknown keys are an error.
+name: vidar_simplebev
+
+encoder: simplebev
+embed_dims: 256
+bev_h: 200                  # BEV grid over pc_range x/y: 0.512 m cells
+bev_w: 200
+pc_range: [-51.2, -51.2, -5.0, 51.2, 51.2, 3.0]   # x_min, y_min, z_min, x_max, y_max, z_max (LiDAR, m)
+history_queue_length: 4     # history frames before the current one
+
+backbone:                   # Simple-BEV image backbone: ResNet-101, stages 2-3 only
+  depth: 101
+  base_channels: 64
+  out_indices: [1, 2]       # strides 8, 16 (stage 4 is not built)
+  frozen_stages: 1          # stem + stage 1 frozen
+  norm_eval: true           # BatchNorm always in eval mode
+  norm_requires_grad: false
+  style: pytorch
+  dcn_stages: [false, false, false, false]
+
+simplebev:
+  image_channels: 128       # lifted feature channels (stride-8 image features)
+  neck_channels: 512        # upsample-concat image head width
+  num_z: 8                  # vertical voxels over pc_range z: 1 m each
+  temporal_fusion: true     # warp + fuse the previous BEV (ViDAR addition)
+  latent_render_position: pre   # pre (after lifting) | post (after BEV ResNet) | null (off)
+  latent_render:
+    pred_height: 16         # 16 rendering groups of 16 channels
+    num_pred_fcs: 0
+    grid_num: 256           # waypoints per ray
+    grid_step: 1.0          # in BEV cells
+    reduction: 16
+    act: sigmoid            # sigmoid | exp
+  ffn_channels: 512         # FFN after Latent Rendering
+  ffn_dropout: 0.1
+
+future:                     # Future Decoder (only built if train.*future_frame_num > 0)
+  num_layers: 1
+  num_heads: 8
+  num_points: 4
+  ffn_channels: 512
+  ffn_dropout: 0.1
+  attn_dropout: 0.1
+  num_prev_frames: 1
+  can_bus_dims: [0, 1, 2, 17]   # next-frame ego motion: x, y, z, yaw
+  can_bus_norm: true
+  latent_render_layers: []
+
+head:                       # occupancy projection
+  num_height: 16            # 16 x 0.5 m height bins
+  num_pred_fcs: 0
+  pred_history: 3           # each BEV map also predicts 3 earlier ...
+  pred_future: 1            # ... and 1 later frame
+
+loss:
+  per_frame_loss_weight: [0.2, 0.4, 0.6, 1.0, 1.2]   # per occupancy channel (history .. future)
+  frame_loss_weight: [1.0]  # per rolled-out frame (index 0 = current)
+  ray_grid_num: 512
+  ray_grid_step: 1.0
+  use_ce_loss: true         # ray-wise cross-entropy (paper Eq. 7)
+  use_dense_loss: true      # rendered-depth Chamfer loss
+  dense_loss_weight: 1.0
+  dense_sample_interval: 4
+
+train:
+  future_pred_frame_num: 0  # auto-regressive rollout length in training
+  test_future_frame_num: 0  # ... and in predict()
+  supervise_all_future: true
+  random_drop_image_rate: 0.0
+  random_drop_prev_rate: 0.1
+  random_drop_prev_start_idx: 1
+  random_drop_prev_end_idx: 3
+  backward_prev_frame_num: 1   # last history frames with encoder gradients
+  grid_mask: true
+  grid_mask_prob: 0.7

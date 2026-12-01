@@ -2,9 +2,16 @@
 
 Every ``build_*`` function returns one paper component; to swap a component, build the others and
 pass your own module to :class:`ViDAR`, or replace the attribute on a built model.
+
+Registered models: ``"vidar"`` (BEVFormer History Encoder, as released), ``"vidar_simplebev"``
+(Simple-BEV bilinear-lifting History Encoder) and ``"vidar_simplebev_small"`` (reduced Simple-BEV).
+All default to their 1-future nuScenes preset.
 """
 
 from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
 
 from navis.models.base import MODELS
 from navis.models.vidar.attention import (
@@ -15,9 +22,15 @@ from navis.models.vidar.attention import (
 )
 from navis.models.vidar.backbone import ResNet
 from navis.models.vidar.config import LatentRenderConfig, ViDARConfig
+from navis.models.vidar.encoders.base import BEVEncoder
+from navis.models.vidar.encoders.bevformer import (
+    BEVFormerEncoder,
+    BEVFormerHistoryEncoder,
+    BEVFormerLayer,
+)
+from navis.models.vidar.encoders.simplebev import SimpleBEVHistoryEncoder, SimpleBEVNeck
 from navis.models.vidar.future_decoder import FutureDecoderLayer, FuturePredictor
-from navis.models.vidar.history_encoder import BEVFormerEncoder, BEVFormerLayer, HistoryEncoder
-from navis.models.vidar.latent_rendering import LatentRendering
+from navis.models.vidar.latent_rendering import LatentRenderBlock, LatentRendering
 from navis.models.vidar.loss import ViDARLoss
 from navis.models.vidar.model import ViDAR
 from navis.models.vidar.neck import FPN
@@ -50,25 +63,53 @@ def build_backbone(cfg: ViDARConfig) -> ResNet:
     )
 
 
-def build_neck(cfg: ViDARConfig, in_channels: list[int]) -> FPN:
+def build_neck(cfg: ViDARConfig, in_channels: list[int]) -> FPN | SimpleBEVNeck:
+    if cfg.encoder == "simplebev":
+        sb = cfg.simplebev
+        return SimpleBEVNeck(in_channels, sb.image_channels, sb.neck_channels)
     return FPN(
         in_channels,
         cfg.embed_dims,
-        cfg.neck.num_outs,
-        add_extra_convs=cfg.neck.add_extra_convs,
-        relu_before_extra_convs=cfg.neck.relu_before_extra_convs,
+        cfg.fpn.num_outs,
+        add_extra_convs=cfg.fpn.add_extra_convs,
+        relu_before_extra_convs=cfg.fpn.relu_before_extra_convs,
     )
 
 
-def build_history_encoder(cfg: ViDARConfig) -> HistoryEncoder:
-    e, dims = cfg.encoder, cfg.embed_dims
+def build_history_encoder(cfg: ViDARConfig) -> BEVEncoder:
+    if cfg.encoder == "simplebev":
+        return build_simplebev_encoder(cfg)
+    return build_bevformer_encoder(cfg)
+
+
+def build_simplebev_encoder(cfg: ViDARConfig) -> SimpleBEVHistoryEncoder:
+    sb, dims = cfg.simplebev, cfg.embed_dims
+    render = None
+    if sb.latent_render_position is not None:
+        render = LatentRenderBlock(
+            build_latent_rendering(dims, sb.latent_render), sb.ffn_channels, sb.ffn_dropout
+        )
+    return SimpleBEVHistoryEncoder(
+        dims,
+        cfg.bev_hw,
+        cfg.pc_range,
+        image_channels=sb.image_channels,
+        num_z=sb.num_z,
+        temporal_fusion=sb.temporal_fusion,
+        latent_render=render,
+        latent_render_position=sb.latent_render_position or "pre",
+    )
+
+
+def build_bevformer_encoder(cfg: ViDARConfig) -> BEVFormerHistoryEncoder:
+    e, dims = cfg.bevformer, cfg.embed_dims
     layers = [
         BEVFormerLayer(
             TemporalSelfAttention(
                 dims, e.num_heads, 1, e.temporal_num_points, dropout=e.attn_dropout
             ),
             SpatialCrossAttention(
-                MSDeformableAttention3D(dims, e.num_heads, cfg.neck.num_outs, e.spatial_num_points),
+                MSDeformableAttention3D(dims, e.num_heads, cfg.fpn.num_outs, e.spatial_num_points),
                 dropout=e.attn_dropout,
             ),
             e.ffn_channels,
@@ -77,13 +118,13 @@ def build_history_encoder(cfg: ViDARConfig) -> HistoryEncoder:
         )
         for i in range(e.num_layers)
     ]
-    return HistoryEncoder(
+    return BEVFormerHistoryEncoder(
         BEVFormerEncoder(layers, cfg.pc_range, e.num_points_in_pillar),
         dims,
         cfg.bev_hw,
         cfg.pc_range,
         num_cams=e.num_cams,
-        num_feature_levels=cfg.neck.num_outs,
+        num_feature_levels=cfg.fpn.num_outs,
         rotate_prev_bev=e.rotate_prev_bev,
         use_shift=e.use_shift,
         use_can_bus=e.use_can_bus,
@@ -139,9 +180,8 @@ def build_loss(cfg: ViDARConfig) -> ViDARLoss:
     )
 
 
-@MODELS.register("vidar")
-def build_vidar(cfg: ViDARConfig | None = None) -> ViDAR:
-    cfg = cfg or ViDARConfig.nuscenes_1future()
+def assemble_vidar(cfg: ViDARConfig) -> ViDAR:
+    """Build every component for ``cfg`` (History Encoder chosen by ``cfg.encoder``)."""
     backbone = build_backbone(cfg)
     return ViDAR(
         backbone=backbone,
@@ -153,3 +193,39 @@ def build_vidar(cfg: ViDARConfig | None = None) -> ViDAR:
         pc_range=cfg.pc_range,
         train_cfg=cfg.train,
     )
+
+
+ConfigLike = ViDARConfig | Mapping[str, Any] | None
+
+
+def _as_config(cfg: ConfigLike, default: ViDARConfig) -> ViDARConfig:
+    if cfg is None:
+        return default
+    return cfg if isinstance(cfg, ViDARConfig) else ViDARConfig.from_dict(cfg)
+
+
+@MODELS.register("vidar")
+def build_vidar(cfg: ConfigLike = None) -> ViDAR:
+    """ViDAR with the History Encoder chosen by ``cfg.encoder`` (default: BEVFormer, 1-future).
+
+    ``cfg`` may be a :class:`ViDARConfig` or a mapping such as ``configs/model/vidar.yaml``.
+    """
+    return assemble_vidar(_as_config(cfg, ViDARConfig.nuscenes_1future()))
+
+
+@MODELS.register("vidar_simplebev")
+def build_vidar_simplebev(cfg: ConfigLike = None) -> ViDAR:
+    """ViDAR with the Simple-BEV History Encoder (default: 1-future nuScenes preset)."""
+    cfg = _as_config(cfg, ViDARConfig.nuscenes_1future(encoder="simplebev"))
+    if cfg.encoder != "simplebev":
+        raise ValueError("vidar_simplebev needs cfg.encoder == 'simplebev' (see with_encoder)")
+    return assemble_vidar(cfg)
+
+
+@MODELS.register("vidar_simplebev_small")
+def build_vidar_simplebev_small(cfg: ConfigLike = None) -> ViDAR:
+    """Reduced Simple-BEV ViDAR for limited memory (default: :meth:`ViDARConfig.simplebev_small`)."""
+    cfg = _as_config(cfg, ViDARConfig.simplebev_small())
+    if cfg.encoder != "simplebev":
+        raise ValueError("vidar_simplebev_small needs cfg.encoder == 'simplebev'")
+    return assemble_vidar(cfg)

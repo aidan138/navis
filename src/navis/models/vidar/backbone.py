@@ -158,6 +158,9 @@ class ResNet(nn.Module):
         norm_eval: keep every BatchNorm in eval mode during training (ViDAR: True).
         norm_requires_grad: train BatchNorm affine params (ViDAR: False).
         dcn_stages: per-stage flag for DCNv2 in the 3x3 conv (ViDAR: stages 3 and 4).
+
+    Stages after the last of ``out_indices`` are not built (Simple-BEV uses stages 2-3 only), so
+    loading a full ResNet checkpoint then needs ``strict=False``.
     """
 
     def __init__(
@@ -185,7 +188,7 @@ class ResNet(nn.Module):
         inplanes = base_channels
         self.stage_channels: list[int] = []
         self.layer_names: list[str] = []
-        for i, num_blocks in enumerate(stage_blocks):
+        for i, num_blocks in enumerate(stage_blocks[: max(self.out_indices) + 1]):
             planes = base_channels * 2**i
             stride = 1 if i == 0 else 2
             downsample: nn.Module | None = None

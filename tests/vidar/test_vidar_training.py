@@ -1,4 +1,5 @@
-"""End-to-end training of the ViDAR port on nuScenes-shaped batches (reduced resolution, CPU)."""
+"""End-to-end training of ViDAR (BEVFormer and Simple-BEV History Encoders) on nuScenes-shaped
+batches (reduced resolution, CPU)."""
 
 from __future__ import annotations
 
@@ -8,9 +9,14 @@ import pytest
 import torch
 
 from navis.models import MODELS
-from navis.models.vidar import ViDAR, build_vidar
+from navis.models.vidar import ViDAR, ViDARConfig, build_vidar
+from navis.models.vidar.encoders import BEVFormerHistoryEncoder, SimpleBEVHistoryEncoder
+from navis.models.vidar.encoders.simplebev import SimpleBEVNeck
+from navis.models.vidar.neck import FPN
 
-from .conftest import small_batch, tiny_config
+from .conftest import ENCODERS, small_batch, tiny_config
+
+encoders = pytest.mark.parametrize("encoder", ENCODERS)
 
 
 def _train_step(model: ViDAR, batch, optim: torch.optim.Optimizer) -> dict[str, torch.Tensor]:  # type: ignore[no-untyped-def]
@@ -23,7 +29,23 @@ def _train_step(model: ViDAR, batch, optim: torch.optim.Optimizer) -> dict[str, 
 
 
 def test_registered_in_model_registry() -> None:
-    assert "vidar" in MODELS
+    assert "vidar" in MODELS and "vidar_simplebev" in MODELS
+
+
+def test_registry_builds_both_variants() -> None:
+    """Both variants are built from the registry (on the meta device: no memory, no init cost)."""
+    with torch.device("meta"):
+        vidar = MODELS.build("vidar")
+        simplebev = MODELS.build("vidar_simplebev")
+    assert isinstance(vidar.history_encoder, BEVFormerHistoryEncoder)
+    assert isinstance(vidar.neck, FPN)
+    assert isinstance(simplebev.history_encoder, SimpleBEVHistoryEncoder)
+    assert isinstance(simplebev.neck, SimpleBEVNeck)
+    assert simplebev.backbone.out_channels == [512, 1024]  # ResNet-101 stages 2-3
+    # everything after the History Encoder is shared
+    assert type(vidar.occupancy_head) is type(simplebev.occupancy_head)
+    with pytest.raises(ValueError, match="simplebev"):
+        MODELS.build("vidar_simplebev", cfg=ViDARConfig())
 
 
 def test_batch_matches_nuscenes_contract() -> None:
@@ -39,9 +61,10 @@ def test_batch_matches_nuscenes_contract() -> None:
     torch.testing.assert_close(batch.cur2ref[0, 4], torch.eye(4))  # current frame = reference
 
 
+@encoders
 @pytest.mark.parametrize("future", [0, 2], ids=["current-frame", "rollout-2"])
-def test_one_training_step(future: int) -> None:
-    model = build_vidar(tiny_config(future)).train()
+def test_one_training_step(future: int, encoder: str) -> None:
+    model = build_vidar(tiny_config(future, encoder)).train()  # type: ignore[arg-type]
     batch = small_batch(future_length=future + 1)
     params = {n: p.detach().clone() for n, p in model.named_parameters()}
     optim = torch.optim.AdamW(model.param_groups(2e-4), lr=2e-4, weight_decay=0.01)
@@ -56,13 +79,15 @@ def test_one_training_step(future: int) -> None:
     for n, p in model.named_parameters():
         if not p.requires_grad:  # frozen stem / stage 1 / BatchNorm
             assert torch.equal(p, params[n]), n
-    assert not torch.equal(
-        params["history_encoder.bev_embedding.weight"], model.history_encoder.bev_embedding.weight
-    )
+    changed = [n for n, p in model.named_parameters() if not torch.equal(p, params[n])]
+    assert any(n.startswith("history_encoder.") for n in changed)
+    assert any(n.startswith("occupancy_head.") for n in changed)
 
 
-def test_loss_decreases_when_overfitting_one_batch() -> None:
-    model = build_vidar(tiny_config(1, grid_mask=False, random_drop_prev_rate=0.0)).train()
+@encoders
+def test_loss_decreases_when_overfitting_one_batch(encoder: str) -> None:
+    cfg = tiny_config(1, encoder, grid_mask=False, random_drop_prev_rate=0.0)  # type: ignore[arg-type]
+    model = build_vidar(cfg).train()
     for m in model.modules():  # deterministic objective for the comparison
         if isinstance(m, torch.nn.Dropout):
             m.p = 0.0
@@ -75,8 +100,9 @@ def test_loss_decreases_when_overfitting_one_batch() -> None:
     assert sum(b < a for a, b in itertools.pairwise(history)) >= 25, history
 
 
-def test_predict_renders_point_clouds_on_gt_rays() -> None:
-    model = build_vidar(tiny_config(2)).eval()
+@encoders
+def test_predict_renders_point_clouds_on_gt_rays(encoder: str) -> None:
+    model = build_vidar(tiny_config(2, encoder)).eval()  # type: ignore[arg-type]
     batch = small_batch(future_length=3)
     out = model.predict(batch)
     assert out.occupancy.shape == (1, 3, 8, 32, 32)  # B, current + 2 future, Z, H, W
@@ -89,21 +115,25 @@ def test_predict_renders_point_clouds_on_gt_rays() -> None:
         assert (cos > 0.999).all()
 
 
-def test_camera_subset_rig_trains() -> None:
-    """front3 rig: 3 cameras selecting their rows of the 6-camera embedding."""
-    model = build_vidar(tiny_config()).train()
+@encoders
+def test_camera_subset_rig_trains(encoder: str) -> None:
+    """front3 rig. BEVFormer selects its rows of the 6-camera embedding; Simple-BEV's lifting is
+    camera-agnostic (BEV cells no camera sees get zero features)."""
+    model = build_vidar(tiny_config(0, encoder)).train()  # type: ignore[arg-type]
     batch = small_batch(cameras=(0, 1, 2))
     assert batch.images.shape[2] == 3
     losses = model(batch)
     losses["loss"].backward()
     assert torch.isfinite(losses["loss"])
-    grad = model.history_encoder.cams_embeds.grad
-    assert grad is not None and grad[:3].abs().sum() > 0 and grad[3:].abs().sum() == 0
+    if encoder == "bevformer":
+        grad = model.history_encoder.cams_embeds.grad
+        assert grad is not None and grad[:3].abs().sum() > 0 and grad[3:].abs().sum() == 0
 
 
-def test_batch_size_two_and_scene_boundary() -> None:
+@encoders
+def test_batch_size_two_and_scene_boundary(encoder: str) -> None:
     """Second sample's history crosses a scene boundary: only its own-frame channel is supervised."""
-    model = build_vidar(tiny_config()).train()
+    model = build_vidar(tiny_config(0, encoder)).train()  # type: ignore[arg-type]
     batch = small_batch(batch_size=2)
     batch.prev_bev_exists[1, :3] = False
     losses = model(batch)

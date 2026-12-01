@@ -19,6 +19,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
+from navis.models.vidar.layers import FFN
 from navis.models.vidar.ops.geometry import bev_grid_2d
 
 Activation = Literal["sigmoid", "exp"]
@@ -116,3 +117,21 @@ class LatentRendering(nn.Module):
         # 5. Eq. (6): scale each group's channels by the cell's conditional probability.
         out = ray_feat.view(bs, bev_h, bev_w, self.pred_height, -1) * cell_prob[..., None]
         return out.view(bs, bev_h, bev_w, self.embed_dims)
+
+
+class LatentRenderBlock(nn.Module):
+    """``latent_render -> ffn (residual) -> norm``: the tail of ViDAR's ``BEVFormerLayerV2`` as a
+    standalone block, for encoders without transformer layers (e.g. Simple-BEV)."""
+
+    def __init__(
+        self, latent_render: LatentRendering, feedforward_channels: int, ffn_dropout: float = 0.1
+    ) -> None:
+        super().__init__()
+        dims = latent_render.embed_dims
+        self.latent_render = latent_render
+        self.ffn = FFN(dims, feedforward_channels, ffn_dropout)
+        self.norm = nn.LayerNorm(dims)
+
+    def forward(self, bev: Tensor) -> Tensor:
+        """``[B, H, W, C]`` -> ``[B, H, W, C]``."""
+        return self.norm(self.ffn(self.latent_render(bev)))

@@ -7,7 +7,8 @@ attribute           default                                 paper
 ==================  ======================================  =========================================
 backbone            :class:`ResNet` (101, DCNv2)            History Encoder: image backbone
 neck                :class:`FPN`                            History Encoder: FPN
-history_encoder     :class:`HistoryEncoder`                 History Encoder: BEVFormer + Latent Rendering
+history_encoder     :class:`BEVEncoder` subclass            History Encoder + Latent Rendering
+                    (BEVFormer or Simple-BEV, see encoders)
 future_predictor    :class:`FuturePredictor` (optional)     Future Decoder
 occupancy_head      :class:`OccupancyHead`                  Projection (Eq. 1)
 loss                :class:`ViDARLoss`                      Eq. 7 ray CE + dense Chamfer
@@ -27,8 +28,8 @@ from torch import Tensor, nn
 
 from navis.data.sequence import SurroundViewSequence
 from navis.models.vidar.config import TrainConfig
+from navis.models.vidar.encoders.base import BEVEncoder, FrameGeometry
 from navis.models.vidar.future_decoder import FuturePredictor, align_bev_queries
-from navis.models.vidar.history_encoder import HistoryEncoder
 from navis.models.vidar.loss import ViDARLoss
 from navis.models.vidar.occupancy_head import OccupancyHead
 from navis.models.vidar.ops.geometry import PointCloudRange
@@ -55,7 +56,7 @@ class ViDAR(nn.Module):
         self,
         backbone: nn.Module,
         neck: nn.Module,
-        history_encoder: HistoryEncoder,
+        history_encoder: BEVEncoder,
         occupancy_head: OccupancyHead,
         loss: ViDARLoss,
         future_predictor: FuturePredictor | None,
@@ -121,16 +122,8 @@ class ViDAR(nn.Module):
             has_prev = batch.prev_bev_exists[:, t].bool()
             if not bool(has_prev.any()):
                 prev_bev, has_prev = None, None
-        return self.history_encoder(
-            feats,
-            can_bus=batch.can_bus[:, t],
-            lidar2global_rotation=batch.lidar2global_rotation[:, t],
-            lidar2img=batch.lidar2img[:, t],
-            img_hw=batch.image_hw,
-            prev_bev=prev_bev,
-            has_prev=has_prev,
-            cam_ids=batch.cam_ids,
-        )
+        frame = FrameGeometry.from_sequence(batch, t)
+        return self.history_encoder(feats, frame, prev_bev=prev_bev, has_prev=has_prev)
 
     def encode_history(
         self, batch: SurroundViewSequence, drop_prev_index: int = -1

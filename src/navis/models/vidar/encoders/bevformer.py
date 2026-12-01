@@ -1,4 +1,4 @@
-"""History Encoder (paper Sec. 3.1 (a)): BEVFormer encoder with Latent Rendering.
+"""BEVFormer History Encoder (paper Sec. 3.1 (a)): ViDAR's default, with Latent Rendering.
 
 Ports ViDAR's ``ViDARBEVFormerHead`` (BEV queries + positional encoding, ``only_bev=True``),
 ``PerceptionTransformer.get_bev_features`` (ego-motion alignment, CAN bus, camera/level embeddings),
@@ -21,6 +21,7 @@ from navis.models.vidar.attention import (
     SpatialCrossAttention,
     TemporalSelfAttention,
 )
+from navis.models.vidar.encoders.base import BEVEncoder, FrameGeometry
 from navis.models.vidar.latent_rendering import LatentRendering
 from navis.models.vidar.layers import FFN, LearnedPositionalEncoding
 from navis.models.vidar.ops.geometry import PointCloudRange, bev_grid_2d, bev_grid_3d
@@ -201,14 +202,17 @@ class BEVFormerEncoder(nn.Module):
         return query
 
 
-class HistoryEncoder(nn.Module):
+class BEVFormerHistoryEncoder(BEVEncoder):
     """Encodes one frame of multi-camera features into a BEV map, conditioned on the previous BEV.
+
+    Image features reach the BEV queries through spatial cross-attention; the previous BEV is
+    aligned by rotating/shifting with the CAN bus ego motion and read by temporal self-attention.
 
     Args:
         encoder: the BEVFormer layer stack.
         bev_hw: BEV grid size (paper: 200 x 200 over [-51.2, 51.2] m).
         num_cams: rows of the learned camera embedding (6 for nuScenes). Camera subsets can select
-            rows with ``cam_ids`` at call time.
+            rows with ``frame.cam_ids`` at call time.
         num_feature_levels: image feature levels from the neck.
     """
 
@@ -286,34 +290,21 @@ class HistoryEncoder(nn.Module):
     def forward(
         self,
         mlvl_feats: Sequence[Tensor],
-        *,
-        can_bus: Tensor,
-        lidar2global_rotation: Tensor,
-        lidar2img: Tensor,
-        img_hw: tuple[int, int],
+        frame: FrameGeometry,
         prev_bev: Tensor | None = None,
         has_prev: Tensor | None = None,
-        cam_ids: Tensor | None = None,
     ) -> Tensor:
-        """
-        Args:
-            mlvl_feats: per level ``[B, N, C, h, w]``.
-            can_bus: ``[B, 18]`` (position delta in ``[:3]``, yaw delta in degrees in ``[-1]``).
-            lidar2global_rotation: ``[B, 3, 3]``. lidar2img: ``[B, N, 4, 4]``.
-            prev_bev: ``[B, L, C]`` BEV of the previous frame.
-            has_prev: ``[B]`` bool; defaults to "all" when ``prev_bev`` is given.
-            cam_ids: ``[N]`` rows of ``cams_embeds`` for the given cameras (default ``0..N-1``).
-
-        Returns:
-            ``[B, bev_h * bev_w, C]``.
-        """
+        """See :meth:`BEVEncoder.forward`. Uses ``frame.can_bus`` (position delta in ``[:3]``, yaw
+        delta in degrees in ``[-1]``), ``lidar2global_rotation``, ``lidar2img`` and ``cam_ids``
+        (rows of ``cams_embeds``, default ``0..N-1``)."""
+        can_bus, cam_ids = frame.can_bus, frame.cam_ids
         bs = mlvl_feats[0].shape[0]
         dtype = mlvl_feats[0].dtype
         bev_h, bev_w = self.bev_hw
         bev_query = self.bev_embedding.weight.to(dtype)[None].expand(bs, -1, -1)
         bev_pos = self.positional_encoding(bs, bev_h, bev_w).to(dtype).flatten(2).transpose(1, 2)
 
-        shift = self._ego_shift(can_bus, lidar2global_rotation)
+        shift = self._ego_shift(can_bus, frame.lidar2global_rotation)
         if prev_bev is not None:
             if self.rotate_prev_bev:
                 prev_bev = self._rotate_prev(prev_bev, can_bus[:, -1])
@@ -346,8 +337,8 @@ class HistoryEncoder(nn.Module):
             bev_hw=self.bev_hw,
             img_value=torch.cat(flat, 2),
             img_spatial_shapes=spatial_shapes,
-            lidar2img=lidar2img,
-            img_hw=img_hw,
+            lidar2img=frame.lidar2img,
+            img_hw=frame.img_hw,
             prev_bev=prev_bev,
             has_prev=has_prev,
             shift=shift,

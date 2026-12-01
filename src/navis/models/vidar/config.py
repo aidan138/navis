@@ -1,16 +1,19 @@
-"""ViDAR configuration as plain dataclasses (Hydra structured-config friendly).
+"""ViDAR configuration as plain dataclasses, loadable from YAML (``configs/model/vidar*.yaml``).
 
-Presets reproduce the released nuScenes configs:
+``ViDARConfig.encoder`` picks the History Encoder; its settings live in ``bevformer`` (+ ``fpn``)
+or ``simplebev``. Presets reproduce the released nuScenes configs, with either encoder:
   * :meth:`ViDARConfig.nuscenes_1future`: ``vidar_pretrain/nusc_1_8_subset/vidar_1_8_nusc_1future.py``
   * :meth:`ViDARConfig.nuscenes_3future`: ``vidar_pretrain/nusc_1_8_subset/vidar_1_8_nusc_3future.py``
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Literal
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from typing import Any, Literal
 
 from navis.data.nuscenes import NUSCENES_PC_RANGE
+from navis.utils.dataclass_config import from_dict, to_dict
 
 
 @dataclass
@@ -25,8 +28,13 @@ class BackboneConfig:
     dcn_stages: tuple[bool, ...] = (False, False, True, True)
 
 
+EncoderType = Literal["bevformer", "simplebev"]
+
+
 @dataclass
-class NeckConfig:
+class FPNConfig:
+    """BEVFormer's multi-scale neck."""
+
     num_outs: int = 4
     add_extra_convs: Literal["on_input", "on_lateral", "on_output"] | None = "on_output"
     relu_before_extra_convs: bool = True
@@ -43,8 +51,8 @@ class LatentRenderConfig:
 
 
 @dataclass
-class EncoderConfig:
-    """History Encoder (BEVFormer-base encoder)."""
+class BEVFormerConfig:
+    """BEVFormer-base History Encoder (ViDAR default)."""
 
     num_layers: int = 6
     num_heads: int = 8
@@ -62,6 +70,27 @@ class EncoderConfig:
     use_can_bus: bool = True
     can_bus_norm: bool = True
     use_cams_embeds: bool = True
+
+
+@dataclass
+class SimpleBEVConfig:
+    """Simple-BEV History Encoder (bilinear lifting). Defaults follow the Simple-BEV paper."""
+
+    image_channels: int = 128  # lifted feature channels C
+    neck_channels: int = 512  # width of the upsample-concat image head
+    num_z: int = 8  # vertical voxels over pc_range z
+    temporal_fusion: bool = True  # warp + fuse the previous BEV (not in Simple-BEV)
+    latent_render_position: Literal["pre", "post"] | None = "pre"  # None disables it
+    latent_render: LatentRenderConfig = field(default_factory=LatentRenderConfig)
+    ffn_channels: int = 512
+    ffn_dropout: float = 0.1
+
+
+def simplebev_backbone() -> BackboneConfig:
+    """Simple-BEV's image backbone: torchvision-style ResNet-101, stages 2 + 3 (strides 8, 16)."""
+    return BackboneConfig(
+        style="pytorch", out_indices=(1, 2), dcn_stages=(False, False, False, False)
+    )
 
 
 @dataclass
@@ -124,9 +153,11 @@ class ViDARConfig:
     bev_w: int = 200
     pc_range: tuple[float, ...] = NUSCENES_PC_RANGE
     history_queue_length: int = 4
+    encoder: EncoderType = "bevformer"
     backbone: BackboneConfig = field(default_factory=BackboneConfig)
-    neck: NeckConfig = field(default_factory=NeckConfig)
-    encoder: EncoderConfig = field(default_factory=EncoderConfig)
+    fpn: FPNConfig = field(default_factory=FPNConfig)
+    bevformer: BEVFormerConfig = field(default_factory=BEVFormerConfig)
+    simplebev: SimpleBEVConfig = field(default_factory=SimpleBEVConfig)
     future: FutureDecoderConfig = field(default_factory=FutureDecoderConfig)
     head: HeadConfig = field(default_factory=HeadConfig)
     loss: LossConfig = field(default_factory=LossConfig)
@@ -144,6 +175,8 @@ class ViDARConfig:
             raise ValueError(f"loss.frame_loss_weight needs >= {needed} entries (current + future)")
         if self.head.pred_history > self.history_queue_length:
             raise ValueError("head.pred_history cannot exceed history_queue_length")
+        if self.encoder not in ("bevformer", "simplebev"):
+            raise ValueError(f"unknown encoder {self.encoder!r}")
 
     @property
     def bev_hw(self) -> tuple[int, int]:
@@ -154,16 +187,59 @@ class ViDARConfig:
         return max(self.train.future_pred_frame_num, self.train.test_future_frame_num) > 0
 
     @classmethod
-    def nuscenes_1future(cls) -> ViDARConfig:
-        """Current-frame rendering + 3 history / 1 future auxiliary channels, no rollout."""
-        return cls()
+    def from_dict(cls, data: Mapping[str, Any]) -> ViDARConfig:
+        """From a (YAML / Hydra) mapping; missing keys keep their defaults, unknown keys raise."""
+        return from_dict(cls, data)
+
+    def to_dict(self) -> dict[str, Any]:
+        return to_dict(self)
+
+    def with_encoder(self, encoder: EncoderType) -> ViDARConfig:
+        """Copy using ``encoder``; switching to Simple-BEV also switches to its image backbone."""
+        if encoder == self.encoder:
+            return self
+        backbone = simplebev_backbone() if encoder == "simplebev" else BackboneConfig()
+        return replace(self, encoder=encoder, backbone=backbone)
 
     @classmethod
-    def nuscenes_3future(cls) -> ViDARConfig:
+    def nuscenes_1future(cls, encoder: EncoderType = "bevformer") -> ViDARConfig:
+        """Current-frame rendering + 3 history / 1 future auxiliary channels, no rollout."""
+        return cls().with_encoder(encoder)
+
+    @classmethod
+    def simplebev_small(cls) -> ViDARConfig:
+        """Reduced Simple-BEV ViDAR (1-future) for limited GPU memory: ~1 m voxels, Simple-BEV's
+        128-d latent, ResNet-50. See ``configs/model/vidar_simplebev_small.yaml`` for the reasoning.
+        """
+        latent_render = LatentRenderConfig(pred_height=8, grid_num=80, grid_step=1.0, reduction=16)
+        return cls(
+            encoder="simplebev",
+            embed_dims=128,
+            bev_h=100,
+            bev_w=100,
+            backbone=BackboneConfig(
+                depth=50, style="pytorch", out_indices=(1, 2), dcn_stages=(False,) * 4
+            ),
+            simplebev=SimpleBEVConfig(
+                image_channels=64,
+                neck_channels=256,
+                num_z=8,
+                latent_render=latent_render,
+                ffn_channels=256,
+            ),
+            future=FutureDecoderConfig(ffn_channels=256, latent_render=latent_render),
+            head=HeadConfig(num_height=8),
+            loss=LossConfig(ray_grid_num=128, dense_sample_interval=2),
+        )
+
+    @classmethod
+    def nuscenes_3future(cls, encoder: EncoderType = "bevformer") -> ViDARConfig:
         """3-frame auto-regressive rollout in training, 6 at test time."""
+        latent_render = LatentRenderConfig(grid_step=0.5)
         return cls(
             future=FutureDecoderConfig(num_layers=3),
-            encoder=EncoderConfig(latent_render=LatentRenderConfig(grid_step=0.5)),
+            bevformer=BEVFormerConfig(latent_render=latent_render),
+            simplebev=SimpleBEVConfig(latent_render=latent_render),
             loss=LossConfig(frame_loss_weight=(1.0, 1.0, 1.0, 1.0)),
             train=TrainConfig(
                 future_pred_frame_num=3,
@@ -172,4 +248,4 @@ class ViDARConfig:
                 random_drop_prev_end_idx=None,
                 backward_prev_frame_num=0,
             ),
-        )
+        ).with_encoder(encoder)

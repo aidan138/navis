@@ -15,11 +15,13 @@ from navis.data import SurroundViewSequence, synthetic_nuscenes_batch
 from navis.models.vidar import ViDARConfig
 from navis.models.vidar.config import (
     BackboneConfig,
-    EncoderConfig,
+    BEVFormerConfig,
+    EncoderType,
     FutureDecoderConfig,
     HeadConfig,
     LatentRenderConfig,
     LossConfig,
+    SimpleBEVConfig,
     TrainConfig,
 )
 
@@ -27,18 +29,39 @@ SMALL_IMAGE_SCALE = 0.16  # 900x1600 -> 144x256 (padded to 160x256)
 SMALL_POINTS = 1500
 
 
-def tiny_config(future: int = 0, **train: object) -> ViDARConfig:
-    """nuScenes ViDAR with small widths; ``future`` > 0 enables the auto-regressive rollout."""
+ENCODERS: tuple[EncoderType, ...] = ("bevformer", "simplebev")
+
+
+def tiny_config(
+    future: int = 0, encoder: EncoderType = "bevformer", **train: object
+) -> ViDARConfig:
+    """nuScenes ViDAR with small widths; ``future`` > 0 enables the auto-regressive rollout.
+
+    bevformer: caffe-style ResNet-50 with DCNv2 in stages 3-4 + FPN (as released ViDAR).
+    simplebev: pytorch-style ResNet-50 stages 2-3 + upsample-concat head (as Simple-BEV).
+    """
+    latent_render = LatentRenderConfig(pred_height=4, grid_num=24, reduction=4)
+    if encoder == "simplebev":
+        backbone = BackboneConfig(
+            depth=50, base_channels=8, style="pytorch", out_indices=(1, 2), dcn_stages=(False,) * 4
+        )
+    else:
+        backbone = BackboneConfig(depth=50, base_channels=8)
     return ViDARConfig(
         embed_dims=32,
         bev_h=32,
         bev_w=32,
-        backbone=BackboneConfig(depth=50, base_channels=8),  # caffe style, DCNv2 in stages 3-4
-        encoder=EncoderConfig(
-            num_layers=3,
-            num_heads=4,
+        encoder=encoder,
+        backbone=backbone,
+        bevformer=BEVFormerConfig(
+            num_layers=3, num_heads=4, ffn_channels=64, latent_render=latent_render
+        ),
+        simplebev=SimpleBEVConfig(
+            image_channels=16,
+            neck_channels=32,
+            num_z=4,
             ffn_channels=64,
-            latent_render=LatentRenderConfig(pred_height=4, grid_num=24, reduction=4),
+            latent_render=latent_render,
         ),
         future=FutureDecoderConfig(num_layers=2, num_heads=4, ffn_channels=64),
         head=HeadConfig(num_height=8),

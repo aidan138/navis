@@ -1,0 +1,103 @@
+# ViDAR with a reduced Simple-BEV History Encoder, for limited GPU memory (1-future pre-training).
+# 17.0M parameters vs 45.2M for vidar_simplebev (62.9M for released ViDAR).
+# Equals ViDARConfig.simplebev_small(); keys map 1:1 to navis.models.vidar.config.ViDARConfig.
+#
+# Scaling rationale (what changes vs vidar_simplebev, and why it is safe):
+#  * Voxels ~1 m instead of ~0.5 m: BEV 100x100 over the same 102.4 m (1.024 m cells), 8 height bins
+#    of 1 m for both lifting and the occupancy head, so the lifted volume and the predicted volume
+#    are the same grid. Activation memory of Latent Rendering, the ray loss and the BEV network
+#    scale with the cell count (4x fewer cells, fewer waypoints per ray: ~25x less for Latent
+#    Rendering), which matters far more for memory than the parameter count.
+#  * 128-d BEV latent: Simple-BEV's own feature dimension. Everything that was sized relative to the
+#    latent keeps its ratio: FFNs 2x (256), lifted image channels so that C*Z -> latent is the same
+#    4x compression as vidar_simplebev (64*8 = 512 -> 128), image head width 4x image channels (256).
+#  * ResNet-50 instead of ResNet-101: Simple-BEV Table II, 46.6 vs 47.4 IOU. Only stages 2-3 are
+#    used, so this removes 19 of stage 3's 23 blocks (26.1M -> 7.1M parameters).
+#  * 8 Latent Rendering groups instead of 16: ViDAR Table 11, 47.01 vs 47.58 NDS. Each group still
+#    renders 16 channels (128 / 8), and the low-rank ray feature has 1 channel per group as before.
+#  * The BEV ResNet-18 is unchanged (it is Simple-BEV's at exactly this 128-d input).
+#
+# Not part of the model config, but recommended with it (Simple-BEV Fig. 3, Fig. 4): 448x800 input
+# images (image_scale 0.5; lower resolutions lose accuracy fast), and the largest batch that fits
+# (accuracy grew with batch size up to 40; the BEV ResNet uses BatchNorm).
+name: vidar_simplebev_small
+
+encoder: simplebev
+embed_dims: 128             # Simple-BEV latent dimension
+bev_h: 100                  # 1.024 m cells over pc_range x/y
+bev_w: 100
+pc_range: [-51.2, -51.2, -5.0, 51.2, 51.2, 3.0]   # unchanged: nuScenes / ViDAR evaluation range
+history_queue_length: 4     # 4 history + current frame, as in the paper (history runs without grads)
+
+backbone:                   # ResNet-50 (ImageNet weights are torchvision-style), stages 2-3 only
+  depth: 50
+  base_channels: 64
+  out_indices: [1, 2]       # strides 8, 16 (stage 4 is not built)
+  frozen_stages: 1          # stem + stage 1 frozen
+  norm_eval: true           # small batches: keep pretrained BatchNorm statistics
+  norm_requires_grad: false
+  style: pytorch
+  dcn_stages: [false, false, false, false]
+
+simplebev:
+  image_channels: 64        # 64 * 8 height bins = 512 -> 128 latent (4x compression)
+  neck_channels: 256        # 4x image_channels, as 512 / 128 in Simple-BEV
+  num_z: 8                  # 1 m vertical voxels, same bins as head.num_height
+  temporal_fusion: true     # warp + fuse the previous BEV (ViDAR addition)
+  latent_render_position: pre   # pre (after lifting) | post (after BEV ResNet) | null (off)
+  latent_render:
+    pred_height: 8          # 8 groups x 16 channels
+    num_pred_fcs: 0
+    grid_num: 80            # covers the 71-cell half-diagonal from the ego to a corner
+    grid_step: 1.0          # in BEV cells
+    reduction: 16           # 128 / 16 = 8 low-rank channels, 1 per group
+    act: sigmoid
+  ffn_channels: 256         # 2x latent, as 512 for a 256 latent
+  ffn_dropout: 0.1
+
+future:                     # not built for 1-future training; sized consistently for completeness
+  num_layers: 1
+  num_heads: 8              # 16 channels per head
+  num_points: 4
+  ffn_channels: 256
+  ffn_dropout: 0.1
+  attn_dropout: 0.1
+  num_prev_frames: 1
+  can_bus_dims: [0, 1, 2, 17]
+  can_bus_norm: true
+  latent_render_layers: []
+  latent_render:
+    pred_height: 8
+    num_pred_fcs: 0
+    grid_num: 80
+    grid_step: 1.0
+    reduction: 16
+    act: sigmoid
+
+head:                       # occupancy projection
+  num_height: 8             # 8 x 1 m height bins (= the lifting grid)
+  num_pred_fcs: 0
+  pred_history: 3           # each BEV map also predicts 3 earlier ...
+  pred_future: 1            # ... and 1 later frame
+
+loss:
+  per_frame_loss_weight: [0.2, 0.4, 0.6, 1.0, 1.2]
+  frame_loss_weight: [1.0]
+  ray_grid_num: 128         # 1-voxel steps: covers the longest in-volume ray (corner of the BEV
+  ray_grid_step: 1.0        #   seen from a history-frame origin, ~95 cells) with margin
+  use_ce_loss: true
+  use_dense_loss: true
+  dense_loss_weight: 1.0
+  dense_sample_interval: 2  # 2 x 1.024 m: same ~2 m ray spacing as interval 4 at 0.512 m
+
+train:
+  future_pred_frame_num: 0
+  test_future_frame_num: 0
+  supervise_all_future: true
+  random_drop_image_rate: 0.0
+  random_drop_prev_rate: 0.1
+  random_drop_prev_start_idx: 1
+  random_drop_prev_end_idx: 3
+  backward_prev_frame_num: 1
+  grid_mask: true
+  grid_mask_prob: 0.7

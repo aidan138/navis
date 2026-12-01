@@ -4,8 +4,9 @@ PyTorch: no mmcv / mmdet / mmdet3d / compiled extensions.
 
 Paper -> code map:
 
-* Sec. 3.1 History Encoder: :mod:`.backbone` (ResNet101-DCN), :mod:`.neck` (FPN),
-  :mod:`.history_encoder` (BEVFormer encoder), :mod:`.attention` (TSA / SCA)
+* Sec. 3.1 History Encoder: :mod:`.backbone` (ResNet), then one of :mod:`.encoders`:
+  - :mod:`.encoders.bevformer` (released ViDAR): :mod:`.neck` (FPN) + BEVFormer, :mod:`.attention`
+  - :mod:`.encoders.simplebev` (variant): Simple-BEV bilinear lifting + BEV ResNet
 * Sec. 3.2 Latent Rendering: :mod:`.latent_rendering`
 * Sec. 3.3 Future Decoder: :mod:`.future_decoder`
 * Eq. 1 Projection: :mod:`.occupancy_head`; ray casting: :mod:`.rendering`
@@ -25,6 +26,7 @@ from navis.models.vidar.build import (
     build_neck,
     build_occupancy_head,
     build_vidar,
+    build_vidar_simplebev,
 )
 from navis.models.vidar.config import ViDARConfig
 from navis.models.vidar.model import ViDAR, ViDARPrediction
@@ -41,4 +43,5 @@ __all__ = [
     "build_neck",
     "build_occupancy_head",
     "build_vidar",
+    "build_vidar_simplebev",
 ]

@@ -21,15 +21,27 @@ third_party/    upstream repos as git submodules
 ## Usage
 ```bash
 uv run python scripts/train.py dataset.num_sequences=10
+uv run python scripts/train.py model=vidar_simplebev model.bev_h=100 model.bev_w=100
 uv run pytest
 uv run ruff check . && uv run ruff format .
 ```
 
 ## ViDAR
 `navis.models.vidar` is a plain-PyTorch port of ViDAR (Python 3.12, no mmcv / mmdet3d), built from
-swappable components (`build_vidar(ViDARConfig.nuscenes_1future())`). It consumes
-`navis.data.SurroundViewSequence` batches; `navis.data.synthetic_nuscenes_batch()` makes one with
-nuScenes shapes. Full-size training tests need a GPU: `uv run pytest -m slow tests/vidar`.
+swappable components. The History Encoder (images -> BEV) comes in two variants, everything after
+it (Latent Rendering, Future Decoder, occupancy head, loss) is shared:
+
+| model | History Encoder | build |
+|---|---|---|
+| `vidar` | BEVFormer (deformable attention), as released | `MODELS.build("vidar")` |
+| `vidar_simplebev` | Simple-BEV bilinear lifting + BEV ResNet | `MODELS.build("vidar_simplebev")` |
+| `vidar_simplebev_small` | reduced Simple-BEV (17M params, ~1 m voxels) for limited memory | `MODELS.build("vidar_simplebev_small")` |
+
+Each has a config in `configs/model/<name>.yaml` whose keys map 1:1 to
+`ViDARConfig`; select with `model=<name>` and override any key from the command line. In Python,
+`build_vidar(ViDARConfig.nuscenes_3future(encoder="simplebev"))` or `build_vidar(yaml_dict)`.
+Models consume `navis.data.SurroundViewSequence` batches; `navis.data.synthetic_nuscenes_batch()`
+makes one with nuScenes shapes. Full-size training tests need a GPU: `uv run pytest -m slow tests/vidar`.
 
 ### Original ViDAR on camera subsets (`reference/vidar/`)
 The upstream code (`third_party/ViDAR`, git submodule) runs unmodified in its own Python 3.8 /

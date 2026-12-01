@@ -17,6 +17,7 @@ from navis.models.vidar import (
 )
 from navis.models.vidar.attention import TemporalSelfAttention
 from navis.models.vidar.config import LatentRenderConfig
+from navis.models.vidar.encoders import FrameGeometry
 from navis.models.vidar.future_decoder import align_bev_queries
 
 from .conftest import small_batch, tiny_config
@@ -100,24 +101,20 @@ def test_temporal_attention_without_history_is_per_sample() -> None:
     feats = [
         torch.randn(2, 6, cfg.embed_dims, h, w) for h, w in ((20, 32), (10, 16), (5, 8), (3, 4))
     ]
-    common = dict(
-        can_bus=batch.can_bus[:, 2].repeat(2, 1),
-        lidar2global_rotation=batch.lidar2global_rotation[:, 2].repeat(2, 1, 1),
-        lidar2img=batch.lidar2img[:, 2].repeat(2, 1, 1, 1),
-        img_hw=batch.image_hw,
-    )
+
+    def frame(n: int) -> FrameGeometry:
+        return FrameGeometry(
+            lidar2img=batch.lidar2img[:, 2].repeat(n, 1, 1, 1),
+            img_hw=batch.image_hw,
+            can_bus=batch.can_bus[:, 2].repeat(n, 1),
+            lidar2global_rotation=batch.lidar2global_rotation[:, 2].repeat(n, 1, 1),
+        )
+
     prev = torch.randn(2, cfg.bev_h * cfg.bev_w, cfg.embed_dims)
     with torch.no_grad():
-        mixed = encoder(feats, prev_bev=prev, has_prev=torch.tensor([True, False]), **common)
-        alone = encoder(
-            [f[1:] for f in feats],
-            **{k: v[1:] if torch.is_tensor(v) else v for k, v in common.items()},
-        )
-        with_prev = encoder(
-            [f[:1] for f in feats],
-            prev_bev=prev[:1],
-            **{k: v[:1] if torch.is_tensor(v) else v for k, v in common.items()},
-        )
+        mixed = encoder(feats, frame(2), prev_bev=prev, has_prev=torch.tensor([True, False]))
+        alone = encoder([f[1:] for f in feats], frame(1))
+        with_prev = encoder([f[:1] for f in feats], frame(1), prev_bev=prev[:1])
     torch.testing.assert_close(mixed[1:], alone, atol=1e-5, rtol=1e-5)
     torch.testing.assert_close(mixed[:1], with_prev, atol=1e-5, rtol=1e-5)
 
@@ -129,17 +126,13 @@ def test_history_encoder_camera_subset_selects_embeddings() -> None:
     feats = [
         torch.randn(1, 3, cfg.embed_dims, h, w) for h, w in ((20, 32), (10, 16), (5, 8), (3, 4))
     ]
-    kwargs = dict(
-        can_bus=batch.can_bus[:, 4],
-        lidar2global_rotation=batch.lidar2global_rotation[:, 4],
-        lidar2img=batch.lidar2img[:, 4],
-        img_hw=batch.image_hw,
-    )
+    frame = FrameGeometry.from_sequence(batch, 4)
     with torch.no_grad():
-        out = encoder(feats, cam_ids=batch.cam_ids, **kwargs)
+        out = encoder(feats, frame)
     assert out.shape == (1, cfg.bev_h * cfg.bev_w, cfg.embed_dims)
+    frame.cam_ids = None
     with pytest.raises(ValueError, match="camera embeddings"):
-        encoder(feats, **kwargs)  # 3 cameras, 6 embeddings, no cam_ids
+        encoder(feats, frame)  # 3 cameras, 6 embeddings, no cam_ids
 
 
 def test_occupancy_head_extra_channels_are_residuals() -> None:

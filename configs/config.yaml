@@ -1,5 +1,6 @@
 defaults:
   - dataset: synthetic
+  - model: vidar          # vidar | vidar_simplebev (configs/model/)
   - _self_
 
 seed: 0
