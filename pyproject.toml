@@ -60,6 +60,7 @@ explicit = true
 line-length = 100
 target-version = "py311"
 src = ["src", "scripts", "tests"]
+extend-exclude = ["third_party"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "NPY"]
@@ -76,6 +77,7 @@ markers = ["slow: long-running tests (deselect with -m 'not slow')"]
 [tool.mypy]
 python_version = "3.11"
 files = ["src"]
+exclude = ["third_party", "vidar_ext"]
 ignore_missing_imports = true
 warn_unused_ignores = true
 warn_redundant_casts = true
