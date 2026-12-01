@@ -1,10 +1,12 @@
 """Turn a ViDAR config + a navis camera rig into a runnable mmcv config.
 
-    python vidar_ext/tools/make_rig_config.py \
+    python ../../reference/vidar/vidar_ext/tools/make_rig_config.py \
         --base projects/configs/vidar_pretrain/nusc_1_8_subset/vidar_1_8_nusc_1future.py \
-        --rig ../../configs/rigs/front3.yaml --out ../../vidar_ext/configs/generated/x.py
+        --rig ../../configs/rigs/front3.yaml \
+        --out ../../reference/vidar/vidar_ext/configs/generated/x.py
 
-Run from the ViDAR root (base configs use relative paths).
+Run from the ViDAR root (base configs use relative paths) with ``reference/vidar`` on PYTHONPATH;
+``reference/vidar/train.sh`` does both.
 """
 
 import argparse

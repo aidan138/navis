@@ -1,6 +1,6 @@
 """Adapt a 6-camera ViDAR/BEVFormer checkpoint to a camera rig by slicing ``cams_embeds`` rows.
 
-python vidar_ext/tools/slice_ckpt.py --ckpt in.pth --rig configs/rigs/front3.yaml --out out.pth
+python reference/vidar/vidar_ext/tools/slice_ckpt.py --ckpt in.pth --rig configs/rigs/front3.yaml --out out.pth
 """
 
 import argparse

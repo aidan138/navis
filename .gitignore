@@ -227,6 +227,8 @@ __marimo__/
 /checkpoints/
 /.dist/
 
+# local setup
+papers/
 
 # ai tools
 .claude/

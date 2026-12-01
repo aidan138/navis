@@ -1,6 +1,6 @@
 # Legacy env for ViDAR (third_party/ViDAR README install, scripted).
 # torch 1.10 + cu111 supports up to sm_86 (A100/A6000/3090). H100 (sm_90) needs a newer stack.
-#   docker build -t navis-vidar -f docker/vidar/Dockerfile .
+#   docker build -t navis-vidar -f reference/vidar/Dockerfile .   (from the repo root)
 #   apptainer build navis-vidar.sif docker-daemon://navis-vidar:latest
 FROM nvidia/cuda:11.1.1-cudnn8-devel-ubuntu20.04
 
