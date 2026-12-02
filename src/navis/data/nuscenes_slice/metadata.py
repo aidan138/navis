@@ -66,6 +66,27 @@ def keep_sample_data(
     return [r for r in rows if r["token"] in keep]
 
 
+def write_file_list(
+    dataroot: str, version: str, slice_: Mapping[str, Any], path: str
+) -> tuple[int, int]:
+    """Write the dataset-relative file paths of a slice (``build_slice`` output) for fetching.
+
+    Returns (files, keyframe files)."""
+    keep = set(slice_["scene_tokens"]["train"]) | set(slice_["scene_tokens"]["val"])
+    smp = {x["token"]: x["scene_token"] for x in load_table(dataroot, version, "sample")}
+    rule = slice_.get("sample_data", {})
+    rows = keep_sample_data(
+        load_table(dataroot, version, "sample_data"),
+        smp,
+        keep,
+        rule.get("radar_sweeps", False),
+        rule.get("lidar_sweeps", 0),
+    )
+    with open(path, "w") as f:
+        f.writelines(r["filename"] + "\n" for r in rows)
+    return len(rows), sum(r["is_key_frame"] for r in rows)
+
+
 def load_tables(dataroot: str, version: str = "v1.0-trainval") -> dict[str, list[Row]]:
     return {n: load_table(dataroot, version, n) for n in TABLES}
 

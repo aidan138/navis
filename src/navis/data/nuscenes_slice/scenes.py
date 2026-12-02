@@ -134,6 +134,7 @@ def select_scenes(
     rare_boost: float = 1.5,
     log_penalty: float = 0.5,
     seed: int = 0,
+    class_greedy: bool = True,
 ) -> list[SceneStats]:
     """Pick ``n`` scenes: stratum quotas, then greedy coverage of per-class annotation targets.
 
@@ -144,6 +145,9 @@ def select_scenes(
     Known trade-off: early greedy picks favour crowded scenes, so the slice has more objects per
     frame than the pool (``ann_per_sample_ratio`` ~1.3-1.5 on v1.0-trainval) in exchange for more
     distinct objects of the rarest classes.
+
+    ``class_greedy=False`` keeps the stratum quotas and the log penalty but picks at random inside the
+    quotas: an unbiased stratified sample, the right choice for validation scenes.
     """
     rng = random.Random(seed)
     n = min(n, len(pool))
@@ -171,14 +175,16 @@ def select_scenes(
         for s in pool:
             if s.name not in left or remaining[s.stratum] <= 0:
                 continue
-            gain = 0.0
-            for c in classes:
-                t = target[c]
-                if t > 0:
-                    gain += min(1.0, (cur[c] + s.annotations[c]) / t) - min(1.0, cur[c] / t)
-            if used_logs[s.log]:
-                gain *= log_penalty
-            score = gain + rng.random() * 1e-6
+            penalty = log_penalty if used_logs[s.log] else 1.0
+            if not class_greedy:
+                score = rng.random() * penalty
+            else:
+                gain = 0.0
+                for c in classes:
+                    t = target[c]
+                    if t > 0:
+                        gain += min(1.0, (cur[c] + s.annotations[c]) / t) - min(1.0, cur[c] / t)
+                score = gain * penalty + rng.random() * 1e-6
             if score > best_score:
                 best, best_score = s, score
         if best is None:
@@ -257,3 +263,57 @@ def slice_metrics(pool: Sequence[SceneStats], sel: Sequence[SceneStats]) -> dict
         "logs": len({s.log for s in sel}),
         "frac_of_pool": round(len(sel) / len(pool), 3),
     }
+
+
+def scenes_from_slice(
+    slice_json: str, split: str = "train", tier: int | str | None = None
+) -> list[str]:
+    """Scene names of a ``slice.json`` split; ``tier`` picks a nested train tier (e.g. 100)."""
+    with open(slice_json) as f:
+        sl = json.load(f)
+    if tier is not None:
+        if split != "train":
+            raise ValueError("tiers exist only for the train split")
+        nested = sl.get("nested", {})
+        if str(tier) not in nested:
+            raise KeyError(f"tier {tier} not in {slice_json} (has {sorted(nested, key=int)})")
+        return list(nested[str(tier)])
+    return list(sl[f"{split}_scenes"])
+
+
+def build_slice(
+    train_pool: Sequence[SceneStats],
+    val_pool: Sequence[SceneStats],
+    *,
+    n_train: int = 100,
+    tiers: Iterable[int] | None = None,
+    n_val: int = 30,
+    boost: float = 1.0,
+    seed: int = 0,
+    radar_sweeps: bool = False,
+    lidar_sweeps: int = 0,
+    val_greedy: bool = False,
+) -> dict[str, Any]:
+    """The ``slice.json`` content: chosen scenes, tokens, metrics and the sample_data rule.
+
+    ``tiers`` (e.g. ``(200, 100, 50)``) makes nested train tiers; the train split is the largest.
+    Val scenes are a stratified random sample unless ``val_greedy`` (see :func:`select_scenes`).
+    """
+    nested = select_nested(train_pool, tiers, boost, seed) if tiers else {}
+    tr = nested[max(nested)] if nested else select_scenes(train_pool, n_train, boost, seed=seed)
+    va = select_scenes(val_pool, n_val, 1.0, seed=seed, class_greedy=val_greedy)
+    out: dict[str, Any] = {
+        "train_scenes": [s.name for s in tr],
+        "val_scenes": [s.name for s in va],
+        "scene_tokens": {"train": [s.token for s in tr], "val": [s.token for s in va]},
+        "report": {"train": slice_metrics(train_pool, tr), "val": slice_metrics(val_pool, va)},
+        "strata_train": {
+            f"{k[0]}|{k[1]}": v for k, v in sorted(Counter(s.stratum for s in tr).items())
+        },
+        # read by make_slice_meta.py so the metadata keeps exactly the files in the file list
+        "sample_data": {"radar_sweeps": radar_sweeps, "lidar_sweeps": lidar_sweeps},
+    }
+    if nested:
+        out["nested"] = {str(n): [s.name for s in v] for n, v in nested.items()}
+        out["report_nested"] = {str(n): slice_metrics(train_pool, v) for n, v in nested.items()}
+    return out

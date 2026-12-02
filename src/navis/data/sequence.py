@@ -26,6 +26,7 @@ Transforms are row-vector (``p_ref = [x, y, z, 1] @ cur2ref[t]``) as written by 
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, fields, replace
 from typing import Any
 
@@ -90,3 +91,27 @@ class SurroundViewSequence:
             elif isinstance(value, list):
                 changes[f.name] = [v.to(device) for v in value]
         return replace(self, **changes)
+
+
+def collate_sequences(items: Sequence[SurroundViewSequence]) -> SurroundViewSequence:
+    """Concatenate sequences along the batch dimension (a ``DataLoader`` ``collate_fn``).
+
+    All items must share frame count, cameras and image size; ``cam_ids`` is taken from the first.
+    """
+    if not items:
+        raise ValueError("nothing to collate")
+    first = items[0]
+    changes: dict[str, Any] = {}
+    for f in fields(first):
+        values = [getattr(s, f.name) for s in items]
+        if f.name == "points":
+            changes[f.name] = [p for v in values for p in v]
+        elif f.name == "cam_ids":
+            if any(v is not None and not torch.equal(v, values[0]) for v in values):
+                raise ValueError("cannot collate sequences with different camera sets")
+            changes[f.name] = values[0]
+        elif values[0] is None:
+            changes[f.name] = None
+        else:
+            changes[f.name] = torch.cat(values)
+    return replace(first, **changes)

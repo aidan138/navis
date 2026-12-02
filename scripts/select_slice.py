@@ -14,17 +14,15 @@ import argparse
 import json
 import pickle
 import sys
-from collections import Counter
 
 from navis.data.nuscenes_slice import (
+    build_slice,
     filter_infos,
-    keep_sample_data,
     load_scene_stats,
-    load_table,
     official_split,
-    select_nested,
     select_scenes,
     slice_metrics,
+    write_file_list,
 )
 
 
@@ -73,6 +71,12 @@ def main() -> None:
         default=0,
         help="also keep the N LIDAR_TOP sweeps before each keyframe (ViDAR pretrain uses 2); "
         "fetch them with fetch_slice.py --preset lidar (~135 GB streamed)",
+    )
+    ap.add_argument(
+        "--val-greedy",
+        action="store_true",
+        help="pick val scenes with the class-greedy picker too (default: stratified random, which keeps "
+        "the val metric unbiased; the greedy picker over-represents crowded scenes)",
     )
     ap.add_argument("--out", default="slice.json")
     ap.add_argument("--filter-infos", nargs=2, metavar=("IN_PKL", "OUT_PKL"))
@@ -128,38 +132,21 @@ def main() -> None:
         )
         return
 
-    nested = (
-        select_nested(train, [int(x) for x in a.nested.split(",")], a.boost, a.seed)
-        if a.nested
-        else {}
+    out = build_slice(
+        train,
+        val,
+        n_train=a.n_train,
+        tiers=[int(x) for x in a.nested.split(",")] if a.nested else None,
+        n_val=a.n_val,
+        boost=a.boost,
+        seed=a.seed,
+        radar_sweeps=a.radar_sweeps,
+        lidar_sweeps=a.lidar_sweeps,
+        val_greedy=a.val_greedy,
     )
-    tr = nested[max(nested)] if nested else select_scenes(train, a.n_train, a.boost, seed=a.seed)
-    va = select_scenes(val, a.n_val, 1.0, seed=a.seed)
-    out = {
-        "train_scenes": [s.name for s in tr],
-        "val_scenes": [s.name for s in va],
-        "scene_tokens": {"train": [s.token for s in tr], "val": [s.token for s in va]},
-        "report": {"train": slice_metrics(train, tr), "val": slice_metrics(val, va)},
-        "strata_train": {
-            f"{k[0]}|{k[1]}": v for k, v in sorted(Counter(s.stratum for s in tr).items())
-        },
-        # read by make_slice_meta.py so the metadata keeps exactly the files listed by --filelist
-        "sample_data": {"radar_sweeps": a.radar_sweeps, "lidar_sweeps": a.lidar_sweeps},
-    }
-    if nested:
-        out["nested"] = {str(n): [s.name for s in v] for n, v in nested.items()}
-        out["report_nested"] = {str(n): slice_metrics(train, v) for n, v in nested.items()}
     if a.filelist:
-        keep = set(out["scene_tokens"]["train"]) | set(out["scene_tokens"]["val"])
-        smp = {x["token"]: x["scene_token"] for x in load_table(a.dataroot, a.version, "sample")}
-        sd = load_table(a.dataroot, a.version, "sample_data")
-        rows = keep_sample_data(sd, smp, keep, a.radar_sweeps, a.lidar_sweeps)
-        with open(a.filelist, "w") as fl:
-            fl.writelines(r["filename"] + "\n" for r in rows)
-        n_key = sum(r["is_key_frame"] for r in rows)
-        print(
-            f"wrote {len(rows)} file paths ({n_key} keyframe, {len(rows) - n_key} sweep) to {a.filelist}"
-        )
+        n, n_key = write_file_list(a.dataroot, a.version, out, a.filelist)
+        print(f"wrote {n} file paths ({n_key} keyframe, {n - n_key} sweep) to {a.filelist}")
     with open(a.out, "w") as f:
         json.dump(out, f, indent=1)
     print(json.dumps(out["report"], indent=1))

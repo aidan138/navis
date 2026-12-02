@@ -1,0 +1,13 @@
+# ViDAR pre-training samples from a nuScenes slice (navis.data.nuscenes_vidar.NuScenesViDARDataset).
+# Build the slice with notebooks/nuscenes_slice_colab.ipynb (or scripts/select_slice.py + fetch + make_slice_meta).
+name: nuscenes_vidar
+dataroot: /content/nuscenes        # samples/, sweeps/, can_bus/, v1.0-trainval/ of the slice
+slice_json: ${.dataroot}/slice.json
+split: train                       # train | val
+tier: 100                          # nested train tier (50 | 100 | 200); null for the whole split
+queue_length: 4                    # history frames before the current one
+future_length: 2                   # future frames (ViDAR config: future_queue_length_train)
+train: true                        # upstream training pipeline (sweeps + voxel sampling)
+image_scale: 1.0                   # 0.5 -> 800x450 (vidar_simplebev_small)
+sweeps_num: 2
+frame_interval: 1                  # upstream load_frame_interval (8 = the paper's 1/8 subset)

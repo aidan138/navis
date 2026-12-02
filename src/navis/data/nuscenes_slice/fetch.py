@@ -15,7 +15,8 @@ import tempfile
 import time
 import urllib.request
 import zipfile
-from collections.abc import Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Sequence
+from concurrent.futures import ProcessPoolExecutor
 from typing import IO, NamedTuple
 
 BASE_URL = "https://motional-nuscenes.s3.ap-northeast-1.amazonaws.com/public/v1.0/"
@@ -189,3 +190,39 @@ def fetch_can_bus(scene_names: Iterable[str], out: str, url: str = CAN_BUS_URL) 
                     z.extract(info, out)
                     n += 1
     return n
+
+
+def fetch_archives(
+    archives: Sequence[str],
+    wanted: Collection[str],
+    out: str,
+    workers: int = 4,
+    image_size: tuple[int, int] | None = None,
+    quality: int = 90,
+    retries: int = 3,
+    on_result: Callable[[ArchiveResult], None] | None = None,
+) -> list[ArchiveResult]:
+    """Stream ``archives`` (``workers`` in parallel processes) and keep the ``wanted`` files in ``out``.
+
+    Results come back in ``archives`` order; ``on_result`` is called as each one is collected.
+    """
+    os.makedirs(out, exist_ok=True)
+    results = []
+    if workers <= 1 or len(archives) <= 1:  # no process pool needed
+        for src in archives:
+            r = extract_with_retries(src, wanted, out, image_size, quality, retries)
+            if on_result is not None:
+                on_result(r)
+            results.append(r)
+        return results
+    with ProcessPoolExecutor(max_workers=max(1, min(workers, len(archives)))) as ex:
+        futures = [
+            ex.submit(extract_with_retries, src, wanted, out, image_size, quality, retries)
+            for src in archives
+        ]
+        for fut in futures:
+            r = fut.result()
+            if on_result is not None:
+                on_result(r)
+            results.append(r)
+    return results

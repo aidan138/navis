@@ -24,12 +24,12 @@ import json
 import os
 import sys
 import time
-from concurrent.futures import ProcessPoolExecutor
 
 from navis.data.nuscenes_slice import (
     CAN_BUS_URL,
     PRESETS,
-    extract_with_retries,
+    ArchiveResult,
+    fetch_archives,
     fetch_can_bus,
     missing_files,
     read_file_list,
@@ -82,19 +82,16 @@ def main() -> None:
 
     t0 = time.time()
     failed = []
-    with ProcessPoolExecutor(max_workers=a.workers) as ex:
-        futures = [
-            ex.submit(extract_with_retries, s, wanted, a.out, size, a.quality, a.retries)
-            for s in archives
-        ]
-        for fut in futures:
-            r = fut.result()
-            print(
-                f"{r.tag}: kept {r.kept:,} files ({r.new_bytes / 1e6:,.0f} MB new) from {r.members:,} members "
-                f"in {r.seconds:.0f}s" + (f"  FAILED: {r.error}" if r.error else "")
-            )
-            if r.error:
-                failed.append(r.tag)
+
+    def report(r: ArchiveResult) -> None:
+        print(
+            f"{r.tag}: kept {r.kept:,} files ({r.new_bytes / 1e6:,.0f} MB new) from {r.members:,} members "
+            f"in {r.seconds:.0f}s" + (f"  FAILED: {r.error}" if r.error else "")
+        )
+        if r.error:
+            failed.append(r.tag)
+
+    fetch_archives(archives, wanted, a.out, a.workers, size, a.quality, a.retries, on_result=report)
 
     missing = missing_files(wanted, a.out)
     with open(os.path.join(a.out, "missing_files.txt"), "w") as f:

@@ -1,9 +1,6 @@
-"""nuScenes slice tooling on a tiny synthetic metadata set with the real table layout.
-
-Each scene: 3 samples; LIDAR_TOP at 4 records per keyframe interval (3 sweeps, then the keyframe),
-CAM_FRONT keyframes only, RADAR_FRONT keyframes + 1 sweep per interval, sample_data chains per
-channel within the scene (first record has prev ""), as in nuScenes.
-"""
+"""nuScenes slice tooling on a tiny synthetic metadata set with the real table layout
+(``fake_nuscenes.make_tables``: 3 samples per scene, 3 LiDAR sweeps and 1 radar sweep per keyframe
+interval, CAM_FRONT keyframes only)."""
 
 from __future__ import annotations
 
@@ -15,10 +12,13 @@ import tarfile
 import zipfile
 from collections import Counter
 
+import numpy as np
 import pytest
 
 from navis.data.nuscenes import detection_class
 from navis.data.nuscenes_slice import (
+    build_slice,
+    done_archives,
     extract_with_retries,
     fetch_can_bus,
     filter_infos,
@@ -26,138 +26,25 @@ from navis.data.nuscenes_slice import (
     link_maps,
     load_scene_stats,
     load_tables,
+    mark_archives_done,
     missing_files,
+    pack_new_files,
+    packed_files,
+    restore_shards,
+    restore_slice,
+    save_slice_metadata,
+    scenes_from_slice,
     select_nested,
     select_scenes,
     slice_metrics,
     slice_tables,
+    write_file_list,
     write_tables,
 )
 from navis.data.nuscenes_slice import fetch as fetch_mod
-from navis.data.nuscenes_slice.metadata import TABLES
 from navis.data.nuscenes_slice.scenes import stratum_quotas
 
-VERSION = "v1.0-trainval"
-LOCS = ["boston-seaport", "singapore-onenorth"]
-DESCR = ["Parked cars, peds", "Night, intersection", "Rain, bus stop", "Wait at light"]
-CATS = [
-    "vehicle.car",
-    "human.pedestrian.adult",
-    "vehicle.bus.rigid",
-    "human.pedestrian.stroller",
-    "vehicle.truck",
-]
-
-
-def make_tables(n_scenes: int = 16) -> dict[str, list[dict]]:
-    t: dict[str, list[dict]] = {k: [] for k in TABLES}
-    t["category"] = [{"token": f"cat{i}", "name": n} for i, n in enumerate(CATS)]
-    t["attribute"], t["visibility"] = [{"token": "a0"}], [{"token": "v0"}]
-    sensors = {"LIDAR_TOP": "lidar", "CAM_FRONT": "camera", "RADAR_FRONT": "radar"}
-    t["sensor"] = [{"token": f"sen_{c}", "channel": c, "modality": m} for c, m in sensors.items()]
-    t["calibrated_sensor"] = [
-        {
-            "token": f"cs_{c}",
-            "sensor_token": f"sen_{c}",
-            "camera_intrinsic": [[1266.0, 0.0, 816.0], [0.0, 1266.0, 491.0], [0.0, 0.0, 1.0]]
-            if c.startswith("CAM")
-            else [],
-        }
-        for c in sensors
-    ]
-    t["log"] = [{"token": f"log{i}", "location": LOCS[i % 2]} for i in range(n_scenes // 2)]
-    t["map"] = [
-        {"token": "map0", "log_tokens": [lg["token"] for lg in t["log"]], "filename": "maps/m.png"}
-    ]
-    ts = 0
-    for sc in range(n_scenes):
-        s_tok = f"scene{sc}"
-        smp = [f"s{sc}_{k}" for k in range(3)]
-        t["scene"].append(
-            {
-                "token": s_tok,
-                "name": f"scene-{sc:04d}",
-                "log_token": f"log{sc // 2}",
-                "description": DESCR[sc % 4],
-                "nbr_samples": 3,
-                "first_sample_token": smp[0],
-                "last_sample_token": smp[-1],
-            }
-        )
-        for k, tok in enumerate(smp):
-            t["sample"].append(
-                {
-                    "token": tok,
-                    "scene_token": s_tok,
-                    "timestamp": ts + k,
-                    "prev": smp[k - 1] if k else "",
-                    "next": smp[k + 1] if k < 2 else "",
-                }
-            )
-        for chan, per_kf, folder in (
-            ("LIDAR_TOP", 3, "LIDAR_TOP"),
-            ("CAM_FRONT", 0, "CAM_FRONT"),
-            ("RADAR_FRONT", 1, "RADAR_FRONT"),
-        ):
-            recs = []
-            for k, tok in enumerate(smp):
-                for j in range(per_kf):
-                    recs.append(
-                        (
-                            f"sd_{chan}_{sc}_{k}_sw{j}",
-                            tok,
-                            False,
-                            f"sweeps/{folder}/{sc}_{k}_{j}.bin",
-                        )
-                    )
-                ext = "jpg" if chan.startswith("CAM") else "bin"
-                recs.append(
-                    (f"sd_{chan}_{sc}_{k}_kf", tok, True, f"samples/{folder}/{sc}_{k}.{ext}")
-                )
-            for i, (tok, sample_tok, kf, fn) in enumerate(recs):
-                t["sample_data"].append(
-                    {
-                        "token": tok,
-                        "sample_token": sample_tok,
-                        "is_key_frame": kf,
-                        "filename": fn,
-                        "ego_pose_token": f"ego_{tok}",
-                        "calibrated_sensor_token": f"cs_{chan}",
-                        "width": 1600 if chan.startswith("CAM") else 0,
-                        "height": 900 if chan.startswith("CAM") else 0,
-                        "prev": recs[i - 1][0] if i else "",
-                        "next": recs[i + 1][0] if i + 1 < len(recs) else "",
-                    }
-                )
-                t["ego_pose"].append({"token": f"ego_{tok}"})
-        # objects: every scene has cars; scene sc has (sc % 5) pedestrians, odd scenes a bus, all a stroller
-        objs = (
-            [("car", 0)] * 4 + [("ped", 1)] * (sc % 5) + [("bus", 2)] * (sc % 2) + [("stroller", 3)]
-        )
-        for o, (_, cat) in enumerate(objs):
-            inst = f"i{sc}_{o}"
-            anns = [f"a{sc}_{o}_{k}" for k in range(3)]
-            t["instance"].append(
-                {
-                    "token": inst,
-                    "category_token": f"cat{cat}",
-                    "nbr_annotations": 3,
-                    "first_annotation_token": anns[0],
-                    "last_annotation_token": anns[-1],
-                }
-            )
-            for k, a in enumerate(anns):
-                t["sample_annotation"].append(
-                    {
-                        "token": a,
-                        "sample_token": smp[k],
-                        "instance_token": inst,
-                        "prev": anns[k - 1] if k else "",
-                        "next": anns[k + 1] if k < 2 else "",
-                    }
-                )
-        ts += 10
-    return t
+from .fake_nuscenes import VERSION, make_tables
 
 
 @pytest.fixture
@@ -340,3 +227,101 @@ def test_fetch_can_bus(tmp_path):
         "scene-0100_pose.json",
     ]
     assert os.listdir(out) == ["can_bus"]  # temp zip removed
+
+
+def test_random_stratified_selection(pool):
+    greedy = select_scenes(pool, 8, seed=1)
+    rand = select_scenes(pool, 8, seed=1, class_greedy=False)
+    assert len({s.name for s in rand}) == 8
+    # same stratum quotas either way
+    assert Counter(s.stratum for s in rand) == Counter(s.stratum for s in greedy)
+    assert [s.name for s in rand] == [
+        s.name for s in select_scenes(pool, 8, seed=1, class_greedy=False)
+    ]
+    assert {s.name for s in rand} != {
+        s.name for s in select_scenes(pool, 8, seed=2, class_greedy=False)
+    }
+
+
+def test_scenes_from_slice(tmp_path):
+    p = tmp_path / "slice.json"
+    p.write_text(
+        '{"train_scenes": ["a", "b", "c"], "val_scenes": ["v"], "nested": {"2": ["a", "b"], "3": ["a", "b", "c"]}}'
+    )
+    assert scenes_from_slice(str(p)) == ["a", "b", "c"]
+    assert scenes_from_slice(str(p), "val") == ["v"]
+    assert scenes_from_slice(str(p), tier=2) == ["a", "b"]
+    with pytest.raises(KeyError):
+        scenes_from_slice(str(p), tier=50)
+    with pytest.raises(ValueError):
+        scenes_from_slice(str(p), "val", tier=2)
+
+
+def test_shards_pack_restore_resume(tmp_path):
+    root, shards = tmp_path / "local", str(tmp_path / "drive")
+    for rel in ("samples/CAM_FRONT/a.jpg", "sweeps/LIDAR_TOP/b.bin"):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(rel.encode())
+    (root / "samples/CAM_FRONT/c.jpg.123.part").write_bytes(b"partial")
+    first = pack_new_files(str(root), shards)
+    assert first and first.endswith("0000.tar")
+    assert packed_files(shards) == {"samples/CAM_FRONT/a.jpg", "sweeps/LIDAR_TOP/b.bin"}
+    assert pack_new_files(str(root), shards) is None  # nothing new
+    (root / "samples/LIDAR_TOP").mkdir()
+    (root / "samples/LIDAR_TOP/d.bin").write_bytes(b"d")
+    assert pack_new_files(str(root), shards).endswith("0001.tar")
+    mark_archives_done(shards, ["x.tgz"])
+    mark_archives_done(shards, ["y.tgz"])
+    assert done_archives(shards) == {"x.tgz", "y.tgz"}
+    # an interrupted shard (no .files yet) is ignored
+    (tmp_path / "drive" / "0002.tar").write_bytes(b"garbage")
+    fresh = tmp_path / "new_runtime"
+    assert restore_shards(shards, str(fresh)) == 3
+    assert (fresh / "sweeps/LIDAR_TOP/b.bin").read_bytes() == b"sweeps/LIDAR_TOP/b.bin"
+    assert restore_shards(shards, str(fresh)) == 0  # existing files are skipped
+
+
+def test_build_slice_and_file_list(dataroot, pool, tmp_path):
+    train, val = pool[:12], pool[12:]
+    sl = build_slice(train, val, tiers=(8, 4), n_val=2, radar_sweeps=True, lidar_sweeps=2)
+    assert len(sl["train_scenes"]) == 8 and set(sl["nested"]["4"]) <= set(sl["train_scenes"])
+    assert len(sl["val_scenes"]) == 2 and sl["sample_data"] == {
+        "radar_sweeps": True,
+        "lidar_sweeps": 2,
+    }
+    n, n_key = write_file_list(dataroot, VERSION, sl, str(tmp_path / "files.txt"))
+    # per scene: 3 keyframes x 3 channels, 3 radar sweeps, 2 lidar sweeps x 3 keyframes
+    assert (n, n_key) == (10 * (9 + 3 + 6), 10 * 9)
+
+
+def test_slice_round_trip_through_drive(dataroot, tmp_path):
+    local, drive = tmp_path / "local", tmp_path / "drive"
+    write_tables(slice_tables(load_tables(dataroot), {"scene-0001"}), str(local))
+    (local / "slice.json").write_text("{}")
+    (local / "samples/CAM_FRONT").mkdir(parents=True)
+    (local / "samples/CAM_FRONT/x.jpg").write_bytes(b"x")
+    (local / "can_bus").mkdir()
+    (local / "can_bus/scene-0001_pose.json").write_text("[]")
+    save_slice_metadata(str(local), str(drive))
+    pack_new_files(str(local), str(drive / "shards"))
+    fresh = tmp_path / "fresh"
+    assert restore_slice(str(drive), str(fresh)) == 2
+    assert (fresh / VERSION / "scene.json").exists() and (fresh / "slice.json").exists()
+    assert (fresh / "can_bus/scene-0001_pose.json").read_text() == "[]"
+    assert restore_slice(str(drive), str(fresh)) == 0
+
+
+def test_eda_scene_motion_and_usage(tmp_path):
+    from navis.data.nuscenes_slice.eda import channel_usage, scene_motion
+
+    from .fake_nuscenes import SPEED, YAW_RATE, write_fake_nuscenes
+
+    write_fake_nuscenes(str(tmp_path), n_scenes=2, samples=4)
+    motion = scene_motion(str(tmp_path))
+    m = motion["scene-0001"]
+    assert m.xy.shape == (4, 2) and m.location == "boston-seaport"
+    # chord of a circular arc: slightly below the speed
+    assert np.allclose(m.speed, SPEED, rtol=1e-2) and np.allclose(m.yaw_rate, YAW_RATE, rtol=1e-6)
+    assert m.stationary_frac == 0.0
+    usage = channel_usage(str(tmp_path))
+    assert usage["samples/CAM_FRONT"][0] == 8 and usage["sweeps/LIDAR_TOP"][0] == 2 * 3 * 3
