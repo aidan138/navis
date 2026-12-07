@@ -1,8 +1,8 @@
 # Colab runs, 2026-12-07
 
 Executed copies of the three data/eval notebooks plus the eval result file. Code under test: commit `a4a3381`
-("added the eval script"). Colab user metadata and embedded plot images were removed to keep the files small;
-text outputs are unchanged.
+("added the eval script"). Only Colab's embedded user metadata (display name, Google user id) was removed;
+all text outputs and figures are kept. The two larger notebooks are about 2 MB each.
 
 | File | What it is | GPU |
 |---|---|---|
