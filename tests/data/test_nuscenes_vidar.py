@@ -75,6 +75,16 @@ def test_item_shapes_and_collate(root):
     assert half.cam_ids.tolist() == [3, 0]
 
 
+def test_sequence_to_and_pin_memory(root):
+    item = make(root)[3]
+    moved = item.to("cpu", non_blocking=True)
+    assert torch.equal(moved.images, item.images) and torch.equal(moved.points[0], item.points[0])
+    if torch.cuda.is_available():  # pinning needs an accelerator
+        pinned = item.pin_memory()
+        assert pinned.images.is_pinned() and pinned.points[0].is_pinned()
+        assert torch.equal(pinned.cur2ref, item.cur2ref)
+
+
 def test_images_normalized_and_padded(root):
     item = make(root, cameras=["CAM_FRONT_LEFT", "CAM_BACK"])[2]
     for c, name in enumerate(["CAM_FRONT_LEFT", "CAM_BACK"]):
@@ -101,9 +111,9 @@ def test_points_line_up_in_reference_frame(root, train):
         assert len(p) > 300
         in_ref = (homog(p[:, :3]) @ c2r[t])[:, :3]
         d = np.linalg.norm(in_ref[:, None] - world_ref[None, :, :3], axis=2).min(1)
-        assert d.max() < 1e-3, (
-            f"frame {t}: {d.max():.4f} m off the static world"
-        )  # no ego-body points
+        assert (
+            d.max() < 1e-3
+        ), f"frame {t}: {d.max():.4f} m off the static world"  # no ego-body points
         if train:  # voxel sampling: at most one point per 0.5 m voxel of the frame's own grid
             lo = np.array([-51.2, -51.2, -5.0], dtype=np.float32)
             keys = np.floor((item.points[0].numpy()[pts[:, 4] == t, :3] - lo) / np.float32(0.5))

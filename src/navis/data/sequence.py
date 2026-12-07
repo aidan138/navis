@@ -82,15 +82,22 @@ class SurroundViewSequence:
     def image_hw(self) -> tuple[int, int]:
         return (self.images.shape[-2], self.images.shape[-1])
 
-    def to(self, device: torch.device | str) -> SurroundViewSequence:
+    def _map(self, fn: Any) -> SurroundViewSequence:
         changes: dict[str, Any] = {}
         for f in fields(self):
             value = getattr(self, f.name)
             if isinstance(value, Tensor):
-                changes[f.name] = value.to(device)
+                changes[f.name] = fn(value)
             elif isinstance(value, list):
-                changes[f.name] = [v.to(device) for v in value]
+                changes[f.name] = [fn(v) for v in value]
         return replace(self, **changes)
+
+    def to(self, device: torch.device | str, non_blocking: bool = False) -> SurroundViewSequence:
+        return self._map(lambda t: t.to(device, non_blocking=non_blocking))
+
+    def pin_memory(self) -> SurroundViewSequence:
+        """Page-locked copy; ``DataLoader(pin_memory=True)`` calls this on every batch."""
+        return self._map(lambda t: t.pin_memory())
 
 
 def collate_sequences(items: Sequence[SurroundViewSequence]) -> SurroundViewSequence:
