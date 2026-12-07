@@ -25,6 +25,7 @@ time order (``rand_frame_interval=(-1, 1)``). Images are resized deterministical
 from __future__ import annotations
 
 import math
+import os
 from collections.abc import Sequence
 
 import numpy as np
@@ -93,18 +94,51 @@ def voxel_sample(
 
 
 # ------------------------------------------------------------------------------------- images
-def load_image(path: str, scale: float = 1.0) -> tuple[np.ndarray, float]:
+FULL_IMAGE_WH = (1600, 900)  # nuScenes camera images, (width, height)
+
+
+def load_image(path: str, scale: float = 1.0, preshrunk: bool = False) -> tuple[np.ndarray, float]:
     """``[H, W, 3]`` float32 BGR (as ``mmcv.imread``), resized by ``scale`` like ``CropResizeFlipImage``
-    (PIL default bicubic filter, size truncated to int). Returns the image and the intrinsic scale."""
+    (PIL default bicubic filter, size truncated to int). Returns the image and the intrinsic scale.
+
+    ``preshrunk``: the file was already resized on disk by :func:`shrink_image`, so decode it as is
+    (it must be exactly ``int(1600 * scale)`` x ``int(900 * scale)``). The intrinsic scale is the same.
+    """
     with Image.open(path) as im:
         rgb = np.asarray(im.convert("RGB"))
     bgr = np.ascontiguousarray(rgb[..., ::-1])
-    if scale != 1.0:
-        h, w = bgr.shape[:2]
+    h, w = bgr.shape[:2]
+    if preshrunk:
+        want = (int(FULL_IMAGE_WH[0] * scale), int(FULL_IMAGE_WH[1] * scale))
+        if (w, h) != want:
+            raise ValueError(
+                f"{path}: expected a pre-shrunk {want[0]}x{want[1]} image, got {w}x{h}"
+            )
+    elif scale != 1.0:
         bgr = np.asarray(
             Image.fromarray(bgr).resize((int(w * scale), int(h * scale)), Image.Resampling.BICUBIC)
         )
     return bgr.astype(np.float32), scale
+
+
+def shrink_image(path: str, scale: float, quality: int = 95) -> bool:
+    """Resize one full-size camera JPEG in place, exactly as :func:`load_image` would (bicubic).
+
+    Writes a temp file then ``os.replace``s it. Returns False if the file was already shrunk.
+    Only touch a local copy: the Drive shards keep the full-size originals.
+    """
+    want = (int(FULL_IMAGE_WH[0] * scale), int(FULL_IMAGE_WH[1] * scale))
+    with Image.open(path) as im:
+        if im.size == want:
+            return False
+        if im.size != FULL_IMAGE_WH:
+            raise ValueError(f"{path}: expected {FULL_IMAGE_WH} or {want}, got {im.size}")
+        small = im.convert("RGB").resize(want, Image.Resampling.BICUBIC)
+    tmp = path + ".tmp"
+    # subsampling=0 is 4:4:4, so the chroma is not degraded a second time
+    small.save(tmp, "JPEG", quality=quality, subsampling=0)
+    os.replace(tmp, path)
+    return True
 
 
 def normalize_and_pad(images: Sequence[np.ndarray], size_divisor: int = 32) -> torch.Tensor:
@@ -135,6 +169,8 @@ class NuScenesViDARDataset(Dataset[SurroundViewSequence]):
             ``prev_bev_exists``), points get sweeps + voxel sampling. ``False`` is upstream test
             mode: full in-scene history required, raw keyframe points.
         image_scale: resize factor for the 1600x900 images (intrinsics follow).
+        images_preshrunk: the camera JPEGs on disk were already resized to ``image_scale`` with
+            :func:`shrink_image` (much faster to load); the loaded pixels stay the same up to JPEG noise.
         sweeps_num: previous LiDAR sweeps merged into each keyframe in train mode (ViDAR: 2).
         frame_interval: keep every k-th usable sample (upstream ``load_frame_interval``).
         cameras: subset of :data:`NUSCENES_CAMERAS` names, in any order (``cam_ids`` records which).
@@ -154,6 +190,7 @@ class NuScenesViDARDataset(Dataset[SurroundViewSequence]):
         future_length: int = 2,
         train: bool = True,
         image_scale: float = 1.0,
+        images_preshrunk: bool = False,
         sweeps_num: int = 2,
         frame_interval: int = 1,
         cameras: Sequence[str] = CAMERA_NAMES,
@@ -173,6 +210,7 @@ class NuScenesViDARDataset(Dataset[SurroundViewSequence]):
         self.future_length = future_length
         self.train = train
         self.image_scale = image_scale
+        self.images_preshrunk = images_preshrunk
         self.sweeps_num = sweeps_num
         self.cameras = list(cameras)
         self.cam_ids = torch.tensor([CAMERA_NAMES.index(c) for c in self.cameras])
@@ -242,7 +280,7 @@ class NuScenesViDARDataset(Dataset[SurroundViewSequence]):
         imgs, mats = [], []
         for cam in self.cameras:
             sd = self.db.get(sample["token"], cam)
-            img, s = load_image(self.db.path(sd), self.image_scale)
+            img, s = load_image(self.db.path(sd), self.image_scale, self.images_preshrunk)
             k = np.eye(4)
             k[:3, :3] = self.db.intrinsic(sd)
             k[:2, :3] *= s

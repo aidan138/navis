@@ -256,3 +256,26 @@ def test_quaternion_helpers():
     assert np.allclose(quaternion_to_matrix([2.0, 0, 0, 0]), np.eye(3))  # normalized first
     m = transform_matrix([1.0, 2.0, 3.0], q)
     assert np.allclose(m[:3, 3], [1, 2, 3]) and np.allclose(m[3], [0, 0, 0, 1])
+
+
+def test_shrunk_images_match_the_on_the_fly_resize(tmp_path):
+    from PIL import Image
+
+    from navis.data.nuscenes_vidar import FULL_IMAGE_WH, load_image, shrink_image
+
+    w, h = FULL_IMAGE_WH
+    yy, xx = np.mgrid[0:h, 0:w]
+    img = np.stack([xx * 255 // w, yy * 255 // h, (xx + yy) * 255 // (w + h)], -1).astype(np.uint8)
+    path = str(tmp_path / "cam.jpg")
+    Image.fromarray(img).save(path, quality=95)
+
+    direct, s = load_image(path, 0.5)  # resized while loading
+    assert shrink_image(path, 0.5) is True
+    assert shrink_image(path, 0.5) is False  # already shrunk: nothing to do
+    small, s2 = load_image(path, 0.5, preshrunk=True)
+
+    assert small.shape == direct.shape == (450, 800, 3)
+    assert s == s2 == 0.5
+    assert np.abs(small - direct).mean() < 1.0  # only JPEG re-encoding differs
+    with pytest.raises(ValueError):
+        load_image(path, 0.25, preshrunk=True)  # wrong size for this scale
