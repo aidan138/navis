@@ -1,0 +1,2 @@
+name: front2_back2
+cameras: [CAM_FRONT_LEFT, CAM_FRONT_RIGHT, CAM_BACK_LEFT, CAM_BACK_RIGHT]
