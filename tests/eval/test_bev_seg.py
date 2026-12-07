@@ -11,6 +11,7 @@ import torch
 from navis.data import NuScenesViDARDataset
 from navis.eval import (
     BEVSegHead,
+    LinearBEVProbe,
     SegAccumulator,
     SegLabels,
     VehicleBoxes,
@@ -169,3 +170,24 @@ def test_random_init_model_end_to_end(seg_ds):
     for p, lb in zip(prob, labels, strict=True):
         acc.update(p >= 0.5, lb)
     assert acc.summary()["num_samples"] == 2
+
+
+def test_linear_probe_is_one_shared_affine_map():
+    probe = LinearBEVProbe(4, (2, 3))
+    mean, std = torch.tensor([1.0, -2.0, 0.5, 0.0]), torch.tensor([2.0, 1.0, 4.0, 0.5])
+    probe.set_standardization(mean, std)
+    with torch.no_grad():
+        probe.linear.weight.copy_(torch.tensor([[0.5, -1.0, 2.0, 1.0]]))
+        probe.linear.bias.fill_(0.25)
+    bev = torch.randn(2, 6, 4)
+    want = ((bev - mean) / std) @ probe.linear.weight[0] + 0.25  # same weights for every cell
+    out = probe(bev)
+    assert out.shape == (2, 2, 3)
+    torch.testing.assert_close(out.reshape(2, 6), want)
+    # row-major cells: cell (row 1, column 0) is BEV index 3
+    torch.testing.assert_close(out[:, 1, 0], want[:, 3])
+    with pytest.raises(ValueError):
+        probe(torch.randn(1, 5, 4))
+    # mean / std are buffers: saved with the probe, not trained
+    assert set(probe.state_dict()) == {"mean", "std", "linear.weight", "linear.bias"}
+    assert [n for n, _ in probe.named_parameters()] == ["linear.weight", "linear.bias"]

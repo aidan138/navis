@@ -259,6 +259,45 @@ class BEVSegHead(nn.Module):
         return self.net(x)[:, 0]
 
 
+class LinearBEVProbe(nn.Module):
+    """Linear probe: one shared affine classifier on every BEV feature vector, ``[B, H*W, C]`` ->
+    vehicle logits ``[B, H, W]``.
+
+    Each cell is classified from its own ``C``-d feature only (no spatial context, no position).
+    Features are standardized with per-channel statistics of the probe's training features; that
+    keeps the classifier affine (it folds into ``linear``) and only conditions the optimization.
+    """
+
+    def __init__(self, embed_dims: int, bev_hw: tuple[int, int]) -> None:
+        super().__init__()
+        self.bev_hw: tuple[int, int] = (int(bev_hw[0]), int(bev_hw[1]))
+        self.register_buffer("mean", torch.zeros(embed_dims))
+        self.register_buffer("std", torch.ones(embed_dims))
+        self.linear = nn.Linear(embed_dims, 1)
+        nn.init.zeros_(self.linear.weight)
+        nn.init.zeros_(self.linear.bias)
+
+    mean: Tensor
+    std: Tensor
+
+    @torch.no_grad()
+    def set_standardization(self, mean: Tensor, std: Tensor, eps: float = 1e-6) -> None:
+        self.mean.copy_(mean)
+        self.std.copy_(std.clamp_min(eps))
+
+    def cell_logits(self, feats: Tensor) -> Tensor:
+        """``[..., C]`` -> ``[...]`` logits (any leading shape)."""
+        x = (feats.float() - self.mean) / self.std
+        return self.linear(x)[..., 0]
+
+    def forward(self, bev: Tensor) -> Tensor:
+        b, length, _ = bev.shape
+        h, w = self.bev_hw
+        if length != h * w:
+            raise ValueError(f"BEV has {length} cells, probe expects {h}x{w}")
+        return self.cell_logits(bev).view(b, h, w)
+
+
 @torch.no_grad()
 def current_bev(model: ViDAR, batch: SurroundViewSequence) -> Tensor:
     """BEV map of the current frame ``[B, H*W, C]`` from a ViDAR model (history, then current)."""

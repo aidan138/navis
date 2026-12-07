@@ -2,6 +2,7 @@
 
 from navis.eval.bev_seg import (
     BEVSegHead,
+    LinearBEVProbe,
     NuScenesAnnotations,
     SegAccumulator,
     SegLabels,
@@ -16,6 +17,7 @@ from navis.eval.bev_seg import (
 
 __all__ = [
     "BEVSegHead",
+    "LinearBEVProbe",
     "NuScenesAnnotations",
     "SegAccumulator",
     "SegLabels",
