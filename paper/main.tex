@@ -71,11 +71,11 @@ We do not propose a new model, we make no claim of state-of-the-art vehicle IoU,
 %=====================================================================
 \section{Data and Problem Formulation}
 %=====================================================================
-\paragraph{Data.} We use nuScenes \citep{caesar2020nuscenes}, which has 6 cameras and 1 LiDAR, scenes from Boston and Singapore, and keyframes at 2\,Hz. Boxes for vehicle classes are used as labels only in the probe, never in pre-training. The slice is built at scene level and stratified by location $\times$ \{day, rain, night\}. The training tiers are nested (50 $\subset$ 100 $\subset$ 200 scenes, drawn from the 700 official training scenes), and validation is 30 stratified-random scenes (1{,}205 keyframes) from the 150 official validation scenes. All results use the 1{,}085 validation keyframes that have four history keyframes (the first four of each scene do not). In total this is 230 scenes, 9{,}246 keyframes, 384{,}531 sensor files and 29.7\,GB, covering keyframes of every sensor, radar sweeps, and the 2 LiDAR sweeps before each keyframe. LiDAR scans average 34{,}722 points, 94.1\% of them inside the model's point-cloud range.
+\paragraph{Data.} We use nuScenes \citep{caesar2020nuscenes}, which has 6 cameras and 1 LiDAR, scenes from Boston and Singapore, and keyframes at 2\,Hz. Boxes for vehicle classes are used as labels only in the probe, never in pre-training. The slice is built at scene level and stratified by location $\times$ \{day, rain, night\}. The training tiers are nested (100 $\subset$ 200 scenes, drawn from the 700 official training scenes), and validation is 30 stratified-random scenes (1{,}205 keyframes) from the 150 official validation scenes. All results use the 1{,}085 validation keyframes that have four history keyframes (the first four of each scene do not). In total this is 230 scenes and 9{,}246 keyframes.
 
-We checked representativeness against the training pool (Table~\ref{tab:slice}, Fig.~\ref{fig:slice}) with three thresholds fixed in advance: total-variation distance of the location $\times$ condition mix at most 0.06, Jensen--Shannon divergence of the class mix of annotated boxes at most 0.005, and at least 100 distinct objects of the rarest class. The 200-scene tier meets all three. The 100-scene tier meets the strata and rare-class thresholds but not the class-mix one (JSD 0.0084), because it is nested inside the 200-scene tier, and the 50-scene tier misses two and serves only as a pilot. For precedent, ViDAR's own ablations pre-train on 1/8 of nuScenes \citep{yang2024vidar}, while our two tiers are 14\% and 29\% of the training scenes. The tier size is set by the one-GPU compute budget.
+We checked representativeness against the training pool (Table~\ref{tab:slice}; Appendix, Fig.~\ref{fig:slice}) with three thresholds fixed in advance: total-variation distance of the location $\times$ condition mix at most 0.06, Jensen--Shannon divergence of the class mix of annotated boxes at most 0.005, and at least 100 distinct objects of the rarest class. The 200-scene tier meets all three. The 100-scene tier meets the strata and rare-class thresholds but not the class-mix one (JSD 0.0084), because it is nested inside the 200-scene tier. For precedent, ViDAR's own ablations pre-train on 1/8 of nuScenes \citep{yang2024vidar}, while our two tiers are 14\% and 29\% of the training scenes. The tier size is set by the one-GPU compute budget.
 
-The training tiers have known biases. The class-aware picker prefers crowded scenes (1.54$\times$ the pool's boxes per keyframe for the 100-scene tier), and that tier drives slower (mean 4.1 vs.\ 5.0\,m/s, with 24.8\% vs.\ 19.7\% of keyframes stationary). The validation slice matches its pool closely (1.00$\times$ boxes per keyframe, class JSD 0.0013, strata TV 0.02). On privacy, the dataset is public and its providers blur faces and plates, and we ship no raw images. nuScenes is released under CC BY-NC-SA 4.0 for non-commercial use.
+The class-aware picker biases the training tiers toward crowded, slower scenes (100-scene tier: 1.54$\times$ the pool's boxes per keyframe, mean speed 4.1 vs.\ 5.0\,m/s). The validation slice matches its pool closely (Table~\ref{tab:slice}).
 \begin{table}[t]
   \centering\small
   \caption{The nuScenes slice vs.\ its pool (official train split for the train tiers, official val split for val). TV: total-variation distance of the location $\times$ condition mix; JSD: Jensen--Shannon divergence of the class mix of boxes; rarest: distinct objects of the rarest class; density: boxes per keyframe relative to the pool.}\label{tab:slice}
@@ -84,17 +84,10 @@ The training tiers have known biases. The class-aware picker prefers crowded sce
     Set & Scenes & Keyframes & TV & JSD & Rarest & Density \\ \midrule
     train 200 & 200 & 8{,}041 & 0.007 & 0.0024 & 199 (bus) & 1.32 \\
     train 100 & 100 & 4{,}023 & 0.021 & 0.0084 & 103 (constr.\ veh.) & 1.54 \\
-    train 50 & 50 & 2{,}009 & 0.024 & 0.0127 & 70 (bicycle) & 1.69 \\
     val & 30 & 1{,}205 & 0.020 & 0.0013 & 26 (constr.\ veh.) & 1.00 \\ \bottomrule
   \end{tabular}
 \end{table}
 
-\begin{figure}[t]
-  \centering
-  \includegraphics[width=\linewidth]{figures/slice_representativeness.png}\\[2pt]
-  \includegraphics[width=\linewidth]{figures/slice_classes.png}
-  \caption{Choosing the slice size. Top: representativeness of a stratified, class-aware selection vs.\ the number of training scenes (dashed: pre-set thresholds), selected independently at each size. Bottom: share of boxes per class and distinct objects per class for the nested tiers vs.\ the training pool.}\label{fig:slice}
-\end{figure}
 
 \paragraph{Variables and targets.} The observations are images $I^{c}_{t-4:t}$ (4 history keyframes and the current one) from the cameras $c\in\mathcal{C}_r$ of rig $r$, plus ego poses. Pre-training targets are LiDAR occupancy for the 3 previous keyframes, the current one and the next one, $P_{t-3:t+1}$, which is 360$^\circ$ in all rigs. The latent is a BEV feature map $Z_r\in\mathbb{R}^{100\times 100\times 128}$ at about $1.0$\,m per cell ($\pm51.2$\,m), with 8 height bins in the head. The probe target is $y_{ij}\in\{0,1\}$, whether cell $(i,j)$ lies inside a \texttt{vehicle.*} box (the Simple-BEV protocol), and boxes under visibility level 2 are ignored. One assumption needs stating: because the future-LiDAR target is 360$^\circ$ in every rig, a rig that cannot see the rear can still learn a scene prior for it. We measure how much information survives in each rig's unseen cells directly (\S\ref{sec:results}).
 \textbf{Rigs} (Table~\ref{tab:rigs}). One pre-training run per rig at each of two training tiers (100 and 200 scenes), six runs in all. The two reduced rigs are disjoint and their union is \rigall, which allows an additivity check.
@@ -109,18 +102,13 @@ The training tiers have known biases. The class-aware picker prefers crowded sce
     \rigfb & front, back & 2 \\ \bottomrule
   \end{tabular}
 \end{table}
-\textbf{Coverage zones} (per rig, per BEV cell): \emph{unseen} (no camera), \emph{single} (one camera), \emph{overlap} ($\ge2$ cameras). They come from camera geometry alone, using the encoder's own visibility rule: a camera sees a cell if any of the cell's 8 height voxels projects inside its image with positive depth, using each camera's median calibration over the dataset. Table~\ref{tab:zoneshare} gives the shares. \rigcorner\ is blind in a corridor straight ahead of and behind the car, \rigfb\ to both sides, and \rigall\ only in a small patch directly under the car. Zones describe what a rig sees \emph{in the current frame}. Because the encoder fuses 4 history frames, an unseen cell can still carry information from earlier views, and we treat that as something to measure, not as an error.
-\begin{table}[h]
-  \centering\small
-  \caption{Share of BEV cells in each coverage zone.}\label{tab:zoneshare}
-  \begin{tabular}{@{}lrrr@{}}
-    \toprule
-    Rig & Unseen & Single camera & Overlap \\ \midrule
-    \rigall & 0.1\% & 86.0\% & 13.8\% \\
-    \rigcorner & 30.5\% & 65.1\% & 4.4\% \\
-    \rigfb & 60.2\% & 39.8\% & 0.0\% \\ \bottomrule
-  \end{tabular}
-\end{table}
+\textbf{Coverage zones} (per rig, per BEV cell): \emph{unseen} (no camera), \emph{single} (one camera), \emph{overlap} ($\ge2$ cameras). They come from camera geometry alone, using the encoder's own visibility rule: a camera sees a cell if any of the cell's 8 height voxels projects inside its image with positive depth, using each camera's median calibration over the dataset. Fig.~\ref{fig:zones} shows them. \rigcorner\ is blind in a corridor straight ahead of and behind the car, \rigfb\ to both sides, and \rigall\ only in a small patch directly under the car. Zones describe what a rig sees \emph{in the current frame}. Because the encoder fuses 4 history frames, an unseen cell can still carry information from earlier views, and we treat that as something to measure, not as an error.
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/res_zones.png}
+  \caption{Coverage zones of each rig over the $102\times102$\,m BEV grid (car at the centre, forward is up), computed from camera calibration. Unseen / single / overlap shares: \rigall\ 0.1 / 86.0 / 13.8\%, \rigcorner\ 30.5 / 65.1 / 4.4\%, \rigfb\ 60.2 / 39.8 / 0.0\%.}\label{fig:zones}
+\end{figure}
+
 
 %=====================================================================
 \section{Method}
@@ -146,15 +134,15 @@ The training tiers have known biases. The class-aware picker prefers crowded sce
 
 \paragraph{Pre-training.} This part follows ViDAR. From each BEV map the occupancy head predicts 3D occupancy for the 3 previous keyframes, the current keyframe and the next one (ViDAR's 1-future setting). The loss is a ray-wise cross-entropy along LiDAR rays plus a rendered-depth Chamfer term, $\mathcal{L}=\mathcal{L}_{\text{ray-CE}}+\lambda\,\mathcal{L}_{\text{Chamfer}}$ with $\lambda=1$, and per-frame weights 0.2, 0.4, 0.6, 1.0, 1.2 from the oldest frame to the future one (\texttt{configs/model/vidar\_simplebev\_small.yaml}).
 
-\paragraph{Changes from ViDAR.} We replace the BEVFormer encoder with Simple-BEV, so there is no learned attention: ResNet-50, 128-d features, a 100$\times$100 BEV grid, input scale 0.5, and temporal fusion over 4 history keyframes. The code is a plain PyTorch port of the mmcv implementation. ImageNet ResNet-50 weights are loaded with the input normalization folded into \texttt{conv1}, which we verified numerically (relative error $<10^{-4}$). This matters because the backbone zero-initializes the last BatchNorm of each residual block and keeps BatchNorm parameters frozen (\texttt{zero\_init\_residual}, \texttt{norm\_requires\_grad: false}, as in ViDAR), so from random initialization most residual branches would receive no gradient. Two properties of this encoder shape our results. A cell seen by several cameras receives the \emph{average} of their features, so overlapping views are merged before any learned layer. A cell seen by no camera receives a zero lifted feature, so whatever the encoder holds there must come from the BEV ResNet's spatial context or from the warped BEV map of the previous frame.
+\paragraph{Changes from ViDAR.} We replace the BEVFormer encoder with Simple-BEV, so there is no learned attention: ResNet-50, 128-d features, a 100$\times$100 BEV grid, input scale 0.5, and temporal fusion over 4 history keyframes. The code is a plain PyTorch port of the mmcv implementation. Implementation details are in the Appendix. Two properties of this encoder shape our results. A cell seen by several cameras receives the \emph{average} of their features, so overlapping views are merged before any learned layer. A cell seen by no camera receives a zero lifted feature, so whatever the encoder holds there must come from the BEV ResNet's spatial context or from the warped BEV map of the previous frame.
 
-\paragraph{Training recipe.} Every rig uses the same recipe: AdamW, LR $2\!\times\!10^{-4}$ (backbone $\times0.1$), weight decay 0.01, 500 warm-up steps then cosine, grad clip 35, effective batch 8, bf16 autocast, seed 0. The 100-scene tier trains for 24 epochs (11{,}448 steps) and the 200-scene tier for 16 epochs (15{,}280 steps, $1.33\times$ as many). The micro-batch is fixed at 8 for every rig so BatchNorm statistics are computed over the same number of items in every rig, since rigs with fewer cameras would otherwise fit larger micro-batches.
+\paragraph{Training recipe.} Every rig uses the same recipe (Table~\ref{tab:hparams}). The micro-batch is fixed at 8 for every rig so BatchNorm statistics are computed over the same number of items in every rig, since rigs with fewer cameras would otherwise fit larger micro-batches.
 
-\paragraph{Readout.} The linear probe takes the standardized 128-d feature of each cell through one affine map to a vehicle logit. It is trained with BCE and AdamW (LR $10^{-2}$, no weight decay, 30 epochs, 2048 random cells per keyframe) on every second keyframe of the tier's training scenes, minus 10\% of the scenes held out (90 and 10 scenes at the 100-scene tier, 180 and 20 at the 200-scene tier). The decision threshold maximizes IoU on the held-out scenes, searched in steps of 0.02, and the probe is tested on all validation cells. We report average precision (AP; threshold-free, so chance equals the vehicle rate, 1.27\% of cells) and IoU at the held-out threshold. To see what pre-training added, we run the same probe on the encoder at its starting point (ImageNet backbone plus the run's random initialization).
+\paragraph{Readout.} The linear probe takes the standardized 128-d feature of each cell through one affine map to a vehicle logit. It is trained on the tier's training scenes with 10\% of them held out to pick the decision threshold that maximizes IoU (Table~\ref{tab:hparams}), and tested on all validation cells. We report average precision (AP; threshold-free, so chance equals the vehicle rate, 1.27\% of cells) and IoU at the held-out threshold. To see what pre-training added, we run the same probe on the encoder at its starting point (ImageNet backbone plus the run's random initialization).
 
-\paragraph{Uncertainty.} We use a paired bootstrap over validation scenes rather than frames, because frames within a scene are strongly correlated. Each model is reduced once to per-scene totals (log-loss in bits, a 1{,}000-bin probability histogram for AP, and confusion counts for IoU). A resample draws the 30 scenes with replacement and recomputes every metric from these totals; we use 1{,}000 resamples and 95\% percentile intervals. The same resampled scenes are used for every model and both tiers, so each comparison is paired. These intervals cover which scenes were tested, not training randomness: we train one seed per rig and instead repeat every rig at a second data tier.
+\paragraph{Uncertainty.} We use a paired scene-level bootstrap with 1{,}000 resamples and 95\% percentile intervals, resampling scenes rather than frames because frames within a scene are strongly correlated.
 
-\paragraph{Information-theoretic readout.} The multi-view information bottleneck \citep{federici2020mvib} distinguishes information shared across views from view-specific information. We make the distinction spatial. When a reduced rig loses information relative to \rigall, the loss can sit in cells the reduced rig no longer sees (\emph{coverage loss}, expected) or in cells it still sees (\emph{shared information}: the missing cameras were improving the representation even where they add no view).
+\paragraph{Information-theoretic readout.} We split information spatially. When a reduced rig loses information relative to \rigall, the loss can sit in cells the reduced rig no longer sees (\emph{coverage loss}, expected) or in cells it still sees (\emph{shared information}: the missing cameras were improving the representation even where they add no view).
 
 Predictive $\mathcal{V}$-information \citep{xu2020vinfo} is $I_{\mathcal{V}}(Z_r\!\to\!Y)=H_{\mathcal{V}}(Y\mid\varnothing)-H_{\mathcal{V}}(Y\mid Z_r)$ with $\mathcal{V}$ the family of linear probes. $H_{\mathcal{V}}(Y\mid Z_r)$ is the probe's cross-entropy (bits) on validation cells, and $H_{\mathcal{V}}(Y\mid\varnothing)$ is the cross-entropy of a constant prediction at the vehicle rate of the same cells, estimated leave-one-scene-out so it never sees the scene it scores. We report bits per cell with scene-bootstrap intervals, as a lower bound on usable information and not as mutual information. Because it is measured in bits per cell, it can be added across zones. For a reduced rig $r$ with zone shares $\pi_z$, \rigall's advantage over all cells splits exactly as
 \begin{equation}
@@ -164,12 +152,12 @@ with zones taken from rig $r$ and both models scored on exactly the same cells. 
 
 For an additivity indicator, we compare $I_{\mathcal{V}}$ of \rigall\ in cells that both reduced rigs see with that of \rigcorner\ and \rigfb, whose cameras partition \rigall. A value below the larger single rig suggests redundancy and one above their sum suggests synergy. This is an indicator and not a formal information decomposition.
 
-\paragraph{Implementation and feasibility: model scaling.} We built size-matched ladders of the Simple-BEV and BEVFormer encoders, from about 4.5M to 67M parameters in five sizes roughly $2\times$ apart and within $\pm10\%$ between matched sizes (\texttt{navis.models.vidar.scaling}). Everything except the image-to-BEV encoder is shared: grid, occupancy head, rays, losses and training settings. We measured peak memory, seconds per step and training loss against size on a Colab GPU using synthetic nuScenes-shaped batches (\texttt{vidar\_scaling\_colab}), and used the results to choose \texttt{vidar\_simplebev\_small} (17M parameters) for one-GPU pre-training. Loss on synthetic data measures fitting speed and not representation quality.
+\paragraph{Model size.} We use \texttt{vidar\_simplebev\_small} (17M parameters) so that pre-training fits on one GPU (code: \url{https://github.com/aidan138/navis}).
 
 %=====================================================================
 \section{Experiments and Results}\label{sec:results}
 %=====================================================================
-\textbf{Comparisons.} We report five: (E1) overall readout per rig, against the same encoder before pre-training; (E2) $\mathcal{V}$-information per coverage zone and the coverage/shared split (Eq.~1); (E3) additivity in cells that both reduced rigs see; (E4) \rigfb\ against \rigcorner; (E5) all of the above at 200 training scenes. Two analyses from our proposal are not reported: CKA similarity to \rigall\ and the test-time camera-dropping baseline (\S\ref{sec:limits}). All intervals are 95\% paired scene-bootstrap intervals, and we call a difference significant when its interval excludes zero. $\mathcal{V}$-information is given in millibits per cell (mbit, $10^{-3}$ bits).
+\textbf{Comparisons.} We report five: (E1) overall readout per rig, against the same encoder before pre-training; (E2) $\mathcal{V}$-information per coverage zone and the coverage/shared split (Eq.~1); (E3) additivity in cells that both reduced rigs see; (E4) \rigfb\ against \rigcorner; (E5) all of the above at 200 training scenes. All intervals are 95\% paired scene-bootstrap intervals, and we call a difference significant when its interval excludes zero. $\mathcal{V}$-information is given in millibits per cell (mbit, $10^{-3}$ bits).
 
 \begin{table}[t]
   \centering\small
@@ -201,12 +189,6 @@ For an additivity indicator, we compare $I_{\mathcal{V}}$ of \rigall\ in cells t
 
 \begin{figure}[t]
   \centering
-  \includegraphics[width=\linewidth]{figures/res_zones.png}
-  \caption{Coverage zones of each rig over the $102\times102$\,m BEV grid (car at the centre, forward is up), computed from camera calibration.}\label{fig:zones}
-\end{figure}
-
-\begin{figure}[t]
-  \centering
   \includegraphics[width=\linewidth]{figures/res_decomposition.png}
   \caption{100 training scenes. Left and middle: $\mathcal{V}$-information per zone of each reduced rig, for \rigall, the reduced rig, and the reduced rig before pre-training, all scored on the same cells. Right: the split of Eq.~1. Error bars: 95\% scene-bootstrap intervals.}\label{fig:decomp}
 \end{figure}
@@ -217,7 +199,7 @@ Before pre-training every encoder reaches 2.3--2.4\% AP, close to the 1.3\% chan
 \subsection{Most of the loss is coverage (E2)}
 About four-fifths of \rigall's advantage lies in cells the reduced rig cannot see (Table~\ref{tab:decomp}, Fig.~\ref{fig:decomp}). The coverage share is 81\% for \rigcorner\ and 80\% for \rigfb\ at 100 scenes, and 96\% and 77\% at 200. The geometry predicts more than this for \rigfb. If a rig held nothing in its unseen cells, its coverage loss would be its unseen share times \rigall's information there. For \rigcorner\ that is $0.305\times18.0=5.5$ mbit, exactly what we measure, because \rigcorner\ holds nothing in its corridor ($-0.1$ [$-5.5$, 5.0] mbit). For \rigfb\ the prediction is $0.602\times12.8=7.7$ mbit, but we measure 4.8: \rigfb\ keeps 4.9 mbit per cell on its blind sides, 38\% of what \rigall\ has there (47\% at 200 scenes, 7.2 of 15.4). Pre-training put it there, since the same encoder before pre-training has none ($0.0$ [$-2.7$, 2.9]). Figure~\ref{fig:maps} shows where: \rigfb's losses are spread over its blind sides, while \rigcorner's are concentrated in the corridor directly ahead of and behind the car.
 
-\rigcorner's corridor shows that ranking and calibrated information can disagree. There the probe ranks vehicles above chance (AP 5.5\% against a corridor vehicle rate of 1.9\%) but carries no information in bits. Within 10\,m of the car the corridor holds 48 [25, 77] mbit, and beyond 20\,m the value is negative ($-7.9$ [$-14.5$, $-1.4$] at 20--30\,m): the probe, fitted on all cells, makes confident predictions there that are worse than the base rate.
+In \rigcorner's corridor the probe still ranks vehicles above chance (AP 5.5\% vs.\ a 1.9\% vehicle rate), but the 48 [25, 77] mbit it holds within 10\,m is cancelled by confident, worse-than-base-rate predictions beyond 20\,m.
 
 The remaining fifth is \emph{shared information}: cells the reduced rig still sees, where it knows less than \rigall. It is small but significant for \rigfb\ at both scales (1.2 and 1.5 mbit) and for \rigcorner\ at 100 scenes (1.3), and not distinguishable from zero for \rigcorner\ at 200 (0.3 [$-1.0$, 1.3]). The change between scales is not significant ($-1.0$ [$-3.5$, 0.9]), so we do not claim that more data removes it.
 
@@ -231,22 +213,11 @@ The remaining fifth is \emph{shared information}: cells the reduced rig still se
 With an encoder that averages cameras, cells seen by two cameras are not better than cells seen by one. At matched distance, \rigall's overlap cells hold less information than its single-camera cells: 73 [34, 121] vs.\ 112 [79, 149] mbit within 10\,m, and 38 vs.\ 48 at 10--20\,m (Fig.~\ref{fig:distance}). Overlap wedges are thin and lie at the edges of camera images, so this comparison does not fully isolate fusion from position in the image. In the cells that both reduced rigs see, \rigall\ holds 9.8 [4.6, 15.4] mbit, more than either rig alone (7.4 and 6.2) but not more than their sum (13.6). The difference from the sum is $-3.8$ [$-9.6$, 1.0], so there is no sign of synergy. This is a negative result for this encoder only: averaging two views of a cell cannot combine them, and an attention-based encoder might behave differently.
 
 \subsection{Front and back cameras vs.\ the four corners (E4)}
-\rigfb\ uses two cameras and \rigcorner\ four, yet \rigfb\ has the higher AP at both scales: $+2.1$ [0.2, 3.9] points at 100 scenes and $+2.7$ [1.1, 4.7] at 200, ahead in 20 of 30 scenes both times. On calibrated information the two are tied ($+0.8$ [$-0.9$, 2.7] and $+0.4$ [$-1.3$, 2.2] mbit), and IoU also shows no difference ($+0.4$ [$-0.9$, 1.8] and $+0.6$ [$-0.5$, 1.9] points). AP rewards ranking the most confident cells correctly, while $\mathcal{V}$-information averages over all cells. \rigfb's cameras look along the lanes ahead and behind, where its seen cells have a vehicle rate of 1.6\%, against 1.0\% in \rigcorner's single-camera cells. Our reading, which we have not tested, is that \rigfb\ wins the ranking on these dense cells while \rigcorner's larger seen area (70\% vs.\ 40\% of cells) balances the total information. The pretext loss ranks the two the other way: \rigcorner\ forecasts LiDAR geometry better (validation Chamfer 2.48 vs.\ 3.69 at 100 scenes, Fig.~\ref{fig:curves}). A lower forecasting loss therefore does not imply a better vehicle readout.
+\rigfb\ uses two cameras and \rigcorner\ four, yet \rigfb\ has the higher AP at both scales: $+2.1$ [0.2, 3.9] points at 100 scenes and $+2.7$ [1.1, 4.7] at 200, ahead in 20 of 30 scenes both times. On calibrated information the two are tied ($+0.8$ [$-0.9$, 2.7] and $+0.4$ [$-1.3$, 2.2] mbit), and IoU also shows no difference ($+0.4$ [$-0.9$, 1.8] and $+0.6$ [$-0.5$, 1.9] points). AP rewards ranking the most confident cells correctly, while $\mathcal{V}$-information averages over all cells. \rigfb's cameras look along the lanes ahead and behind, where its seen cells have a vehicle rate of 1.6\%, against 1.0\% in \rigcorner's single-camera cells. Our reading, which we have not tested, is that \rigfb\ wins the ranking on these dense cells while \rigcorner's larger seen area (70\% vs.\ 40\% of cells) balances the total information. The pretext loss ranks the two the other way: \rigcorner\ forecasts LiDAR geometry better (validation Chamfer 2.48 vs.\ 3.69 at 100 scenes; Appendix, Fig.~\ref{fig:curves}). A lower forecasting loss therefore does not imply a better vehicle readout.
 
 \subsection{More data raises every rig but keeps the gap (E5)}
-Going from 100 to 200 training scenes raises $\mathcal{V}$-information for all three rigs: by 3.9 [2.3, 5.5] mbit for \rigall, 3.9 [2.0, 6.0] for \rigcorner\ and 3.4 [2.3, 4.7] for \rigfb. It raises AP for \rigall\ ($+1.5$ [0.2, 2.7] points) and \rigfb\ ($+1.3$ [0.5, 2.3]), but not significantly for \rigcorner\ ($+0.7$ [$-0.7$, 2.0]). The gap to \rigall\ does not move. Its change is $+0.0$ [$-2.7$, 2.0] mbit for \rigcorner\ and $+0.5$ [$-1.2$, 2.3] for \rigfb, with AP gap changes of $+0.8$ [$-0.8$, 2.6] and $+0.2$ [$-1.7$, 1.9] points (Fig.~\ref{fig:scale}). More data is therefore not a substitute for cameras at this scale. Within \rigcorner's gap, coverage grew ($+1.0$ [0.1, 2.0] mbit) while shared information fell by a similar but non-significant amount. The training curves suggest why 100 scenes is limiting (Fig.~\ref{fig:curves}). At 100 scenes the validation loss of every rig starts rising within the first 2{,}500 steps while Chamfer keeps falling, which points to the occupancy cross-entropy overfitting. At 200 scenes it levels off. The probe at 200 scenes is also fitted on twice the scenes (180 vs.\ 90), so this comparison scales encoder and probe data together.
+Going from 100 to 200 training scenes raises $\mathcal{V}$-information for all three rigs: by 3.9 [2.3, 5.5] mbit for \rigall, 3.9 [2.0, 6.0] for \rigcorner\ and 3.4 [2.3, 4.7] for \rigfb. It raises AP for \rigall\ ($+1.5$ [0.2, 2.7] points) and \rigfb\ ($+1.3$ [0.5, 2.3]), but not significantly for \rigcorner\ ($+0.7$ [$-0.7$, 2.0]). The gap to \rigall\ does not move. Its change is $+0.0$ [$-2.7$, 2.0] mbit for \rigcorner\ and $+0.5$ [$-1.2$, 2.3] for \rigfb, with AP gap changes of $+0.8$ [$-0.8$, 2.6] and $+0.2$ [$-1.7$, 1.9] points (Tables~\ref{tab:main} and~\ref{tab:decomp}). More data is therefore not a substitute for cameras at this scale. Within \rigcorner's gap, coverage grew ($+1.0$ [0.1, 2.0] mbit) while shared information fell by a similar but non-significant amount. The training curves suggest why 100 scenes is limiting (Appendix, Fig.~\ref{fig:curves}). At 100 scenes the validation loss of every rig starts rising within the first 2{,}500 steps while Chamfer keeps falling, which points to the occupancy cross-entropy overfitting. At 200 scenes it levels off. The probe at 200 scenes is also fitted on twice the scenes (180 vs.\ 90), so this comparison scales encoder and probe data together.
 
-\begin{figure}[t]
-  \centering
-  \includegraphics[width=\linewidth]{figures/res_scale.png}
-  \caption{100 vs.\ 200 training scenes. Left: vehicle AP (hollow: 100 scenes, filled: 200). Right: the split of Eq.~1 at each scale. Error bars: 95\% scene-bootstrap intervals.}\label{fig:scale}
-\end{figure}
-
-\begin{figure}[t]
-  \centering
-  \includegraphics[width=\linewidth]{figures/res_training_curves.png}
-  \caption{Pre-training on the 30 validation scenes for all six runs. Left: total validation loss. Right: validation Chamfer distance of the rendered depth. All runs logged no skipped steps.}\label{fig:curves}
-\end{figure}
 
 %=====================================================================
 \section{Discussion}
@@ -257,23 +228,21 @@ Going from 100 to 200 training scenes raises $\mathcal{V}$-information for all t
 
 \paragraph{How far from supervised training.} Simple-BEV trained with vehicle labels reaches 47.4 IoU \citep{harley2023simplebev}. Our linear probe on frozen self-supervised features reaches 12.8--12.9. The gap is expected: there are no labels in pre-training, the readout is linear, the input scale is 0.5, and we train on 1/7 to 2/7 of the nuScenes training scenes. Our question is about differences between rigs under identical conditions, not absolute accuracy.
 
-\paragraph{Limitations.}\label{sec:limits} With 30 validation scenes the intervals are wide, and small effects such as the shared part at 200 scenes cannot be resolved. We train one seed per rig (we did not run the planned second \rigall\ seed), so the intervals cover which scenes were tested but not training randomness; the second data scale is a partial replication. The scale comparison changes the encoder's and the probe's training data together. Zones use median calibration and the current frame only, while the encoder fuses history, so ``unseen'' means unseen now. The probe is linear, so $\mathcal{V}$-information is a lower bound and a zero is not proof of absence. We did not run test-time camera dropping or CKA, so both hypotheses above are untested. In the ViDAR port only one operator is verified against upstream, and there is no full-model parity test. Finally, we use one dataset, one encoder, and a reduced model size and resolution.
+\paragraph{Limitations.}\label{sec:limits} With 30 validation scenes the intervals are wide, and small effects such as the shared part at 200 scenes cannot be resolved. We train one seed per rig (we did not run the planned second \rigall\ seed), so the intervals cover which scenes were tested but not training randomness; the second data scale is a partial replication. The scale comparison changes the encoder's and the probe's training data together. Zones use median calibration and the current frame only, while the encoder fuses history, so ``unseen'' means unseen now. The probe is linear, so $\mathcal{V}$-information is a lower bound and a zero is not proof of absence. In the ViDAR port only one operator is verified against upstream, and there is no full-model parity test. Finally, we use one dataset, one encoder, and a reduced model size and resolution.
 
 %=====================================================================
 \section{Reproducibility and Contributions}
 %=====================================================================
-\paragraph{Code and data.} Code is at \url{https://github.com/aidan138/navis}, with notebooks for pre-training (\texttt{vidar\_simplebev\_train\_colab}), the linear probe (\texttt{vehicle\_seg\_linear\_probe\_colab}) and the analysis (\texttt{camera\_contribution\_analysis}). The data is nuScenes v1.0 (public, registration required), and the slice definition is \texttt{slice.json}, built by \texttt{nuscenes\_slice\_colab}. We start from the open-source ViDAR \citep{yang2024vidar} and Simple-BEV \citep{harley2023simplebev} code and torchvision ImageNet weights.
+\paragraph{Code and data.} Code and notebooks are at \url{https://github.com/aidan138/navis}. The data is nuScenes v1.0 (public, registration required), and the slice definition is \texttt{slice.json}. We start from the open-source ViDAR \citep{yang2024vidar} and Simple-BEV \citep{harley2023simplebev} code and torchvision ImageNet weights.
 
-\paragraph{Compute.} Each pre-training run used one GPU with bf16 autocast. Measured optimizer-step time was 1.0--1.3\,h per run at 100 scenes and 2.2--3.3\,h at 200 scenes, excluding data loading, with 17--22\,GiB peak memory. Seeds: pre-training 0, probe 0, bootstrap 0.
-
-\paragraph{Contributions.} A.F.\ did the ViDAR port, the Simple-BEV encoder, the scaling study, the data slice and loader, the vehicle-label and evaluation code, and the training and probe notebooks, and the linear probes for the 200-scene runs. P.N.\ did the research framing and literature review, the choice of downstream task and evaluation design, the information-theoretic analysis (coverage zones, $\mathcal{V}$-information, the coverage/shared decomposition, scene-bootstrap intervals) and the analysis notebook for all six runs, the training-notebook provenance and sanity checks, and the writing.
+\paragraph{Contributions.} A.F.\ did the ViDAR port, the Simple-BEV encoder, the data slice and loader, the vehicle-label and evaluation code, and the training and probe notebooks, and the linear probes for the 200-scene runs. P.N.\ did the research framing and literature review, the choice of downstream task and evaluation design, the information-theoretic analysis (coverage zones, $\mathcal{V}$-information, the coverage/shared decomposition, scene-bootstrap intervals) and the analysis notebook for all six runs, the training-notebook provenance and sanity checks, and the writing.
 
 \bibliographystyle{plainnat}
 \bibliography{refs}
 
 \appendix
 \section{Appendix}
-\begin{table}[h]
+\begin{table}[!htbp]
   \centering\small
   \caption{Hyper-parameters. Pre-training is identical for every rig; only the number of epochs depends on the tier.}\label{tab:hparams}
   \begin{tabular}{@{}ll@{}}
@@ -294,40 +263,39 @@ Going from 100 to 200 training scenes raises $\mathcal{V}$-information for all t
     Labels & \texttt{vehicle.*} boxes with visibility $\ge2$ \\ \midrule
     \multicolumn{2}{@{}l}{\emph{Evaluation}} \\
     Validation & 30 scenes, 1{,}085 keyframes, all cells \\
-    Bootstrap & 1{,}000 paired scene resamples, 95\% percentile intervals, seed 0 \\ \bottomrule
+    Bootstrap & 1{,}000 paired scene resamples, 95\% percentile intervals, seed 0; \\
+    & metrics recomputed from per-scene totals (log-loss, 1{,}000-bin histogram, confusion counts) \\ \bottomrule
   \end{tabular}
 \end{table}
 
-\begin{figure}[h]
+\paragraph{Compute.} Each pre-training run used one GPU with bf16 autocast. Measured optimizer-step time was 1.0--1.3\,h per run at 100 scenes and 2.2--3.3\,h at 200 scenes, excluding data loading, with 17--22\,GiB peak memory. Seeds: pre-training 0, probe 0, bootstrap 0.
+
+\paragraph{Implementation notes.} ImageNet ResNet-50 weights are loaded with the input normalization folded into \texttt{conv1}, which we verified numerically (relative error $<10^{-4}$). This matters because the backbone zero-initializes the last BatchNorm of each residual block and keeps BatchNorm parameters frozen (\texttt{zero\_init\_residual}, \texttt{norm\_requires\_grad: false}, as in ViDAR), so from random initialization most residual branches would receive no gradient.
+
+\paragraph{Data licence and privacy.} nuScenes is released under CC BY-NC-SA 4.0 for non-commercial use. The dataset is public, its providers blur faces and plates, and we ship no raw images.
+
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=\linewidth]{figures/res_training_curves.png}
+  \caption{Pre-training on the 30 validation scenes for all six runs. Left: total validation loss. Right: validation Chamfer distance of the rendered depth. All runs logged no skipped steps.}\label{fig:curves}
+\end{figure}
+
+\begin{figure}[!htbp]
   \centering
   \includegraphics[width=\linewidth]{figures/res_distance.png}
   \caption{$\mathcal{V}$-information per zone against distance from the car (100 training scenes). Bands: 95\% scene-bootstrap intervals.}\label{fig:distance}
 \end{figure}
 
-\begin{figure}[h]
+\begin{figure}[!htbp]
   \centering
   \includegraphics[width=\linewidth]{figures/res_blind_position.png}
   \caption{$\mathcal{V}$-information in each reduced rig's blind cells against the cell's forward position (100 training scenes), for the pre-trained rig, the same rig before pre-training, and \rigall\ on the same cells. Bands: 95\% scene-bootstrap intervals.}\label{fig:blindpos}
 \end{figure}
 
-\begin{figure}[h]
+\begin{figure}[!htbp]
   \centering
-  \includegraphics[width=\linewidth]{figures/res_examples.png}
-  \caption{Probe probability on three validation scenes (100 training scenes). Left: ground-truth vehicles (orange: ego car). Outlines: ground-truth boxes; dashed: the rig's blind-zone boundary.}\label{fig:examples}
-\end{figure}
-
-Slice statistics: strata shares (Fig.~\ref{fig:strata}) and the chosen scenes on the map (Fig.~\ref{fig:slicemap}).
-
-\begin{figure}[h]
-  \centering
-  \includegraphics[width=0.75\linewidth]{figures/slice_strata.png}
-  \caption{Location $\times$ condition shares of the training tiers vs.\ the training pool.}\label{fig:strata}
-\end{figure}
-
-\begin{figure}[h]
-  \centering
-  \includegraphics[width=\linewidth]{figures/slice_map.png}
-  \caption{Ego trajectories of the chosen scenes per location (grey: not chosen), colored by the smallest training tier that contains them, and the validation scenes.}\label{fig:slicemap}
+  \includegraphics[width=\linewidth]{figures/slice_representativeness.png}
+  \caption{Choosing the slice size: representativeness of a stratified, class-aware selection vs.\ the number of training scenes (dashed: pre-set thresholds), selected independently at each size.}\label{fig:slice}
 \end{figure}
 
 \end{document}
